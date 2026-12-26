@@ -2,7 +2,7 @@ use kui::prelude::*;
 
 const COUNT: usize = 10_000;
 
-fn mail(cx: &mut Cx) -> impl View {
+pub fn mail(cx: &mut Cx) -> impl View {
     let removed = cx.state(Vec::<usize>::new);
     let asked = cx.state(|| None::<usize>);
     let menu = cx.state(|| false);

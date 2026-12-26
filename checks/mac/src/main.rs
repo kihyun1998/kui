@@ -1,0 +1,30 @@
+//! Checks an example in a real Mac window, with macOS events made inside the app. See `docs/agents/checks.md`.
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../../examples/list/src/main.rs"]
+mod example_list;
+#[cfg(target_os = "macos")]
+mod hand;
+#[cfg(target_os = "macos")]
+mod list;
+#[cfg(target_os = "macos")]
+mod scroll;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("list") => list::run(),
+        Some("scroll") => scroll::run(),
+        _ => {
+            eprintln!("usage: cargo check-mac <list|scroll>");
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("check_mac runs on macOS only");
+    std::process::exit(2);
+}

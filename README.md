@@ -25,6 +25,8 @@ cargo web counter        # http://localhost:8933, and the same for `form` and `l
 
 The web build needs `rustup target add wasm32-unknown-unknown`.
 
+[docs/agents/checks.md](docs/agents/checks.md) tells how to check a change in a browser and a Mac window.
+
 See the [roadmap](docs/roadmap.md) and the [decisions](docs/adr).
 
 ## License

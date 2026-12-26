@@ -23,6 +23,19 @@ use winit::{
 
 struct Wake;
 
+/// When [`run_watched`] calls its watcher.
+#[cfg(feature = "watch")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    /// The window waits for events. This comes at least every 8 milliseconds.
+    Waiting,
+    /// A frame was drawn.
+    Drawn,
+}
+
+#[cfg(feature = "watch")]
+type Watcher = Box<dyn FnMut(Moment, &mut Ui, &Window)>;
+
 const WHEEL_LINE: f32 = 40.0;
 
 struct Runner {
@@ -36,31 +49,55 @@ struct Runner {
     cursor: Cursor,
     clipboard: Option<arboard::Clipboard>,
     start: Instant,
+    #[cfg(feature = "watch")]
+    watcher: Option<Watcher>,
 }
 
 /// Opens a window and runs until it is closed.
 pub fn run(ui: Ui, title: String, size: (f32, f32)) {
+    start(Runner::new(ui, title, size));
+}
+
+/// Like [`run`], and lets `watcher` look at the app and act on it while it runs. For checks.
+#[cfg(feature = "watch")]
+pub fn run_watched(ui: Ui, title: String, size: (f32, f32), watcher: impl FnMut(Moment, &mut Ui, &Window) + 'static) {
+    start(Runner { watcher: Some(Box::new(watcher)), ..Runner::new(ui, title, size) });
+}
+
+fn start(mut runner: Runner) {
     let events = EventLoop::<Wake>::with_user_event().build().expect("a desktop session to open a window in");
     let proxy = events.create_proxy();
     on_wake(move || {
         let _ = proxy.send_event(Wake);
     });
-    let mut runner = Runner {
-        ui,
-        title,
-        size,
-        window: None,
-        pointer: (0.0, 0.0),
-        modifiers: ModifiersState::empty(),
-        selecting: false,
-        cursor: Cursor::Default,
-        clipboard: arboard::Clipboard::new().ok(),
-        start: Instant::now(),
-    };
     events.run_app(&mut runner).expect("the event loop ends normally");
 }
 
 impl Runner {
+    fn new(ui: Ui, title: String, size: (f32, f32)) -> Self {
+        Self {
+            ui,
+            title,
+            size,
+            window: None,
+            pointer: (0.0, 0.0),
+            modifiers: ModifiersState::empty(),
+            selecting: false,
+            cursor: Cursor::Default,
+            clipboard: arboard::Clipboard::new().ok(),
+            start: Instant::now(),
+            #[cfg(feature = "watch")]
+            watcher: None,
+        }
+    }
+
+    #[cfg(feature = "watch")]
+    fn watch(&mut self, moment: Moment) {
+        if let (Some(watcher), Some((window, _))) = (&mut self.watcher, &self.window) {
+            watcher(moment, &mut self.ui, window);
+        }
+    }
+
     fn resize(&mut self) {
         let Some((window, gpu)) = &mut self.window else { return };
         let (size, scale) = (window.inner_size(), window.scale_factor() as f32);
@@ -79,6 +116,8 @@ impl Runner {
         if let Some(r) = self.ui.caret_rect() {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
+        #[cfg(feature = "watch")]
+        self.watch(Moment::Drawn);
     }
 
     /// Runs `change`, and drops what the input method still holds if that ended a composition.
@@ -218,6 +257,8 @@ impl ApplicationHandler<Wake> for Runner {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        #[cfg(feature = "watch")]
+        self.watch(Moment::Waiting);
         let Some((window, _)) = &self.window else { return };
         if self.cursor != self.ui.cursor() {
             self.cursor = self.ui.cursor();
@@ -236,5 +277,9 @@ impl ApplicationHandler<Wake> for Runner {
             Some(at) if !due => ControlFlow::WaitUntil(at),
             _ => ControlFlow::Wait,
         });
+        #[cfg(feature = "watch")]
+        if self.watcher.is_some() {
+            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8)));
+        }
     }
 }

@@ -1,0 +1,27 @@
+# Checking a change on screen
+
+`cargo test` covers what kui does without a screen. These checks use the examples as a person would, in a real browser and a real Mac window. Run them yourself; ask a person only for what the last section lists.
+
+| Check | Command | Opens a window | Time once built |
+|---|---|---|---|
+| Browser | `node checks/web/run.mjs [counter] [form] [list]` | no, Chrome runs headless | about 20 s for all three |
+| Mac window | `cargo check-mac list` | yes, for about 12 s | 12 s |
+| Mac frame rate | `cargo check-mac scroll` | yes, for about 6 s | 7 s |
+
+Each command prints a line per check and exits with 1 if one failed. The first `check-mac` build took 39 s on an Apple M2.
+
+- **Browser** needs Node 22 or later and Chrome. Set `CHROME` to its path outside macOS. It builds the examples itself and leaves screenshots in `target/checks/`; look at them when a change alters how something looks. Text is composed through Chrome's own input method interface. The `list` check also prints the frame rate of scrolling 10,000 rows.
+- **Mac window** makes real macOS mouse, key and trackpad events inside the app, so it needs no accessibility permission and leaves the person's mouse and keyboard alone. The window does come to the front: agree with the person before the first run.
+- **Mac frame rate** scrolls 10,000 rows for 6 seconds. Do not run it beside a build or another check, and keep its window uncovered. Compare the result with the table in `docs/roadmap.md`.
+
+## Adding a check
+
+- Browser: a file in `checks/web/` that calls `check` from `browser.mjs`, and its name in `run.mjs`.
+- Mac: a list of steps like `checks/mac/src/list.rs`, using `Hand` to act and to read the screen. `kui_desktop`'s `watch` feature is what lets a check into the running app; it is off in ordinary builds.
+
+## What these cannot show
+
+- How scrolling and animation feel.
+- Korean input with a real keyboard. The browser check composes text itself, and the Mac check does not go through the system's input method.
+- Whether a screen reader reads well. The browser check only reads the names Chrome exposes.
+- Windows, Linux and phones.

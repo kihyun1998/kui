@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+watch = []
+
 [dependencies]
 kui_core.workspace = true
 wgpu = "31"

@@ -1,0 +1,140 @@
+use kui_core::{Role, Semantics, Ui};
+use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+use objc2_foundation::{NSPoint, NSString};
+use winit::{
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::Window,
+};
+
+pub const TAB: (&str, u16) = ("\t", 48);
+pub const ENTER: (&str, u16) = ("\r", 36);
+pub const ESCAPE: (&str, u16) = ("\u{1b}", 53);
+
+/// Where a trackpad scroll comes from.
+#[derive(Clone, Copy)]
+pub enum Glide {
+    Fingers,
+    Begins,
+    GoesOn,
+}
+
+/// Uses one window the way a person does, and reads what is on its screen.
+pub struct Hand<'a> {
+    pub ui: &'a Ui,
+    window: &'a Window,
+    pub screen: Vec<Semantics>,
+}
+
+fn main_thread() -> MainThreadMarker {
+    MainThreadMarker::new().expect("winit calls the watcher on the main thread")
+}
+
+impl<'a> Hand<'a> {
+    pub fn new(ui: &'a Ui, window: &'a Window) -> Self {
+        Self { ui, window, screen: ui.semantics() }
+    }
+
+    fn view(&self) -> *mut AnyObject {
+        match self.window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast(),
+            other => panic!("a Mac window has an AppKit view, not {other:?}"),
+        }
+    }
+
+    fn number(&self) -> isize {
+        // SAFETY: the view is alive while `window` is, and it is in a window.
+        unsafe {
+            let window: *mut AnyObject = msg_send![self.view(), window];
+            msg_send![window, windowNumber]
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.window.inner_size().to_logical::<f32>(self.window.scale_factor()).height
+    }
+
+    fn post(event: Option<Retained<NSEvent>>) {
+        NSApplication::sharedApplication(main_thread()).postEvent_atStart(&event.expect("AppKit makes the event"), false);
+    }
+
+    pub fn click(&self, x: f32, y: f32) {
+        let at = NSPoint::new(x.into(), (self.height() - y).into());
+        for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            Self::post(NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                at,
+                NSEventModifierFlags::empty(),
+                0.0,
+                self.number(),
+                None,
+                0,
+                1,
+                1.0,
+            ));
+        }
+    }
+
+    /// Clicks the `n`th button with this label, counted from 0.
+    pub fn press(&self, label: &str, n: usize) {
+        let button = self.screen.iter().filter(|s| s.role == Role::Button && s.label == label).nth(n);
+        let r = button.unwrap_or_else(|| panic!("button {n} called {label} is on screen")).rect;
+        self.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    }
+
+    pub fn key(&self, (text, code): (&str, u16)) {
+        let text = NSString::from_str(text);
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            Self::post(NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::ZERO,
+                NSEventModifierFlags::empty(),
+                0.0,
+                self.number(),
+                None,
+                &text,
+                &text,
+                false,
+                code,
+            ));
+        }
+    }
+
+    /// Scrolls down by `distance` with the pointer at a point of the window.
+    pub fn trackpad(&self, x: f32, y: f32, distance: i32, glide: Glide) {
+        let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -distance, 0, 0).expect("macOS makes the event");
+        let screen = NSScreen::screens(main_thread()).objectAtIndex(0).frame().size.height;
+        let from_bottom = f64::from(self.height() - y);
+        CGEvent::set_location(Some(&event), CGPoint::new(x.into(), screen - from_bottom));
+        let phase = match glide {
+            Glide::Fingers => 0,
+            Glide::Begins => 1,
+            Glide::GoesOn => 2,
+        };
+        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventMomentumPhase, phase);
+        let event = NSEvent::eventWithCGEvent(&event).expect("AppKit takes the event");
+        // SAFETY: the view is alive while `window` is, and `scrollWheel:` takes one NSEvent.
+        unsafe {
+            let _: () = msg_send![self.view(), scrollWheel: &*event];
+        }
+    }
+
+    pub fn shows(&self, role: Role) -> bool {
+        self.screen.iter().any(|s| s.role == role)
+    }
+
+    pub fn offset(&self) -> f64 {
+        self.screen.iter().find(|s| s.role == Role::Scroll).expect("a scrolling area is on screen").scroll.offset
+    }
+
+    pub fn focused(&self) -> Option<&Semantics> {
+        self.screen.iter().find(|s| Some(s.id) == self.ui.focused())
+    }
+
+    pub fn keyboard_is_in_modal(&self) -> bool {
+        let modal = self.screen.iter().find(|s| s.role == Role::Modal).map(|s| s.id);
+        modal.is_some() && self.focused().is_some_and(|s| s.container == modal)
+    }
+}

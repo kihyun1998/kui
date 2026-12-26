@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/*", "xtask"]
+members = ["crates/*", "examples/*", "checks/mac", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -21,3 +21,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.check-app]
+inherits = "release"
+lto = false
+codegen-units = 16
