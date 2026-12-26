@@ -1,6 +1,10 @@
 use std::{any::TypeId, rc::Rc};
 
-use crate::{scene::Color, state::Cx};
+use crate::{
+    scene::Color,
+    state::Cx,
+    theme::{Paint, Radius, Theme, Token},
+};
 
 /// Anything that can appear on screen.
 pub trait View {
@@ -18,6 +22,8 @@ pub(crate) type Render = Rc<dyn Fn(&mut Cx) -> Element>;
 pub(crate) enum Kind {
     Text(Text),
     Flex(Flex),
+    Input(Input),
+    Themed(Rc<Theme>, Box<Element>),
     Component(TypeId, Render),
 }
 
@@ -83,18 +89,15 @@ tuple_children!(A B C D E F G H I J);
 tuple_children!(A B C D E F G H I J K);
 tuple_children!(A B C D E F G H I J K L);
 
-const INK: Color = Color::rgb(23, 26, 33);
-const ACCENT: Color = Color::rgb(37, 99, 235);
-
 #[derive(Clone, PartialEq)]
 pub struct Text {
     pub(crate) content: String,
     pub(crate) size: f32,
-    pub(crate) color: Color,
+    pub(crate) color: Paint,
 }
 
 pub fn text(content: impl Into<String>) -> Text {
-    Text { content: content.into(), size: 16.0, color: INK }
+    Text { content: content.into(), size: 16.0, color: Token::Text.into() }
 }
 
 impl Text {
@@ -103,8 +106,8 @@ impl Text {
         self
     }
 
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+    pub fn color(mut self, color: impl Into<Paint>) -> Self {
+        self.color = color.into();
         self
     }
 }
@@ -151,8 +154,9 @@ pub struct Flex {
     pub(crate) main: Align,
     pub(crate) cross: Align,
     pub(crate) fill: bool,
-    pub(crate) background: Color,
-    pub(crate) radius: f32,
+    pub(crate) background: Paint,
+    pub(crate) border: Option<Paint>,
+    pub(crate) radius: Radius,
     pub(crate) press: Option<Press>,
     pub(crate) children: Vec<Element>,
 }
@@ -167,8 +171,9 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         main: Align::Start,
         cross: Align::Start,
         fill: false,
-        background: Color::TRANSPARENT,
-        radius: 0.0,
+        background: Color::TRANSPARENT.into(),
+        border: None,
+        radius: Radius::Fixed(0.0),
         press: None,
         children: out,
     }
@@ -220,13 +225,19 @@ impl Flex {
         self
     }
 
-    pub fn background(mut self, color: Color) -> Self {
-        self.background = color;
+    pub fn background(mut self, color: impl Into<Paint>) -> Self {
+        self.background = color.into();
         self
     }
 
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
+    /// Draws a thin line inside the edge. The background must be opaque.
+    pub fn border(mut self, color: impl Into<Paint>) -> Self {
+        self.border = Some(color.into());
+        self
+    }
+
+    pub fn radius(mut self, radius: impl Into<Radius>) -> Self {
+        self.radius = radius.into();
         self
     }
 }
@@ -238,32 +249,106 @@ impl View for Flex {
 }
 
 pub struct Button {
-    flex: Flex,
+    label: String,
+    on_click: Option<Rc<dyn Fn()>>,
+    secondary: bool,
 }
 
 /// A button with a text label.
 pub fn button(label: impl Into<String>) -> Button {
-    let mut flex = row(text(label).color(Color::WHITE)).center().background(ACCENT).radius(10.0);
-    flex.padding = [18.0, 11.0];
-    flex.press = Some(Press { on_click: None });
-    Button { flex }
+    Button { label: label.into(), on_click: None, secondary: false }
 }
 
 impl Button {
     /// Runs on a click, a tap, or Enter or Space while focused.
     pub fn on_click(mut self, action: impl Fn() + 'static) -> Self {
-        self.flex.press = Some(Press { on_click: Some(Rc::new(action)) });
+        self.on_click = Some(Rc::new(action));
+        self
+    }
+
+    /// Looks quieter, for an action beside the main one.
+    pub fn secondary(mut self) -> Self {
+        self.secondary = true;
         self
     }
 }
 
 impl View for Button {
     fn into_element(self) -> Element {
-        self.flex.into_element()
+        let (ink, fill) = if self.secondary { (Token::Text, Token::Surface) } else { (Token::OnAccent, Token::Accent) };
+        let mut flex = row(text(self.label).color(ink)).center().background(fill).radius(Radius::Control);
+        flex.border = self.secondary.then_some(Token::Border.into());
+        flex.padding = [18.0, 10.0];
+        flex.press = Some(Press { on_click: self.on_click });
+        flex.into_element()
     }
 }
 
+/// A one-line text field.
+pub struct Input {
+    pub(crate) label: String,
+    pub(crate) value: String,
+    pub(crate) placeholder: String,
+    pub(crate) width: f32,
+    pub(crate) on_change: Option<Rc<dyn Fn(String)>>,
+    pub(crate) on_submit: Option<Rc<dyn Fn()>>,
+}
+
+/// A one-line text field. `label` is what a screen reader calls it and is not drawn.
+///
+/// With [`on_change`](Input::on_change), the field always shows `value`, so the app must store each change.
+/// Without it, the field keeps its own text and `value` is where it starts.
+pub fn input(label: impl Into<String>, value: impl Into<String>) -> Input {
+    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: 280.0, on_change: None, on_submit: None }
+}
+
+impl Input {
+    /// Runs with the whole text on every change, including while a syllable is being composed.
+    pub fn on_change(mut self, action: impl Fn(String) + 'static) -> Self {
+        self.on_change = Some(Rc::new(action));
+        self
+    }
+
+    /// Runs when Enter is pressed, but not when Enter only finishes a syllable.
+    pub fn on_submit(mut self, action: impl Fn() + 'static) -> Self {
+        self.on_submit = Some(Rc::new(action));
+        self
+    }
+
+    /// Shown while the field is empty.
+    pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// The width it takes where there is room.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+}
+
+impl View for Input {
+    fn into_element(self) -> Element {
+        plain(Kind::Input(self))
+    }
+}
+
+/// Uses another theme for everything inside `view`. At the root it also colours the window.
+pub fn themed(theme: Theme, view: impl View) -> Element {
+    plain(Kind::Themed(Rc::new(theme), Box::new(view.into_element())))
+}
+
+/// A function that builds a view, for [`component`]. Write it as `fn name(cx: &mut Cx) -> impl View`.
+pub trait Component<'a>: Fn(&'a mut Cx) -> Self::View {
+    type View: View;
+}
+
+impl<'a, V: View, F: Fn(&'a mut Cx) -> V> Component<'a> for F {
+    type View = V;
+}
+
 /// Turns a function into a view with its own state. Only this function runs again when that state changes.
-pub fn component<V: View, F: Fn(&mut Cx) -> V + 'static>(render: F) -> Element {
+pub fn component<F: for<'a> Component<'a> + 'static>(render: F) -> Element {
     plain(Kind::Component(TypeId::of::<F>(), Rc::new(move |cx| render(cx).into_element())))
 }

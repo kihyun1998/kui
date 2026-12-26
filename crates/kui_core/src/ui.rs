@@ -1,10 +1,12 @@
-use std::{collections::BTreeMap, mem};
+use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 
 use crate::{
+    edit::{Edit, Editor, floor_boundary},
     scene::{ATLAS_SIZE, Color, Frame, Rect, Scene},
     spring::Spring,
     state::{self, Cell, Cx},
     text::{PHASES, Text},
+    theme::Theme,
     view::{self, Align, Axis, Element, Flex, Kind, Render, View},
 };
 
@@ -14,6 +16,7 @@ pub type NodeId = u64;
 pub enum Role {
     Text,
     Button,
+    Input,
 }
 
 /// One item for a screen reader, in reading order.
@@ -23,8 +26,36 @@ pub struct Semantics {
     pub role: Role,
     pub label: String,
     pub rect: Rect,
-    /// Text size in logical pixels, or 0 where the item is not text.
+    /// Text size in logical pixels, or 0 for a button.
     pub font_size: f32,
+    /// What an input holds.
+    pub value: String,
+    pub placeholder: String,
+}
+
+/// The mouse cursor for what is under the pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+}
+
+/// The state of an input that a platform's own text field edits. Positions are byte offsets.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Editing {
+    pub text: String,
+    /// From the end that stays put to the caret, which can come first.
+    pub selection: Range<usize>,
+    pub composing: Option<Range<usize>>,
+    /// How far the field has scrolled sideways.
+    pub scroll: f32,
+}
+
+impl Semantics {
+    fn new(id: NodeId, role: Role, label: String, rect: Rect, font_size: f32) -> Self {
+        Self { id, role, label, rect, font_size, value: String::new(), placeholder: String::new() }
+    }
 }
 
 struct Node {
@@ -40,14 +71,18 @@ struct Node {
 enum Content {
     Text { view: view::Text, lines: Vec<String> },
     Flex(Flex),
+    Input { view: view::Input, editor: Editor, scroll: f32, native: bool },
+    Themed(Rc<Theme>),
     Component { kind: std::any::TypeId, render: Render, cells: Vec<Cell> },
 }
 
 const LINE_HEIGHT: f32 = 1.5;
 const BASELINE: f32 = 0.36;
-const BACKGROUND: Color = Color::rgb(246, 247, 249);
-const SHADOW: Color = Color::rgb(13, 20, 51);
-const FOCUS: Color = Color::rgb(37, 99, 235);
+const INPUT_FONT: f32 = 16.0;
+const INPUT_HEIGHT: f32 = 44.0;
+const INPUT_PADDING: f32 = 14.0;
+const CARET_WIDTH: f32 = 2.0;
+const BLINK: f64 = 0.53;
 
 /// A running screen. A platform feeds it input, asks for frames and draws them.
 pub struct Ui {
@@ -62,6 +97,10 @@ pub struct Ui {
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
     focused: Option<NodeId>,
+    focus_ring: bool,
+    active: bool,
+    caret_since: Option<f64>,
+    caret_shown: bool,
     stale: bool,
     animating: bool,
 }
@@ -93,6 +132,10 @@ impl Ui {
             hovered: None,
             pressed: None,
             focused: None,
+            focus_ring: false,
+            active: true,
+            caret_since: None,
+            caret_shown: false,
             stale: true,
             animating: false,
         };
@@ -110,6 +153,17 @@ impl Ui {
         self.stale || self.animating || state::dirty().iter().any(|scope| self.nodes.contains_key(scope))
     }
 
+    /// When a caret must blink next, in the same seconds [`frame`](Self::frame) takes.
+    pub fn wake_at(&self) -> Option<f64> {
+        self.caret_since.map(|since| since + BLINK)
+    }
+
+    /// Tells whether the window has the keyboard. Without it no caret is drawn.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+        self.restart_caret();
+    }
+
     /// Asks for the whole glyph atlas again, for a backend that lost its texture.
     pub fn restore_atlas(&mut self) {
         self.text.mark_all_dirty();
@@ -125,16 +179,54 @@ impl Ui {
         let dt = self.last_time.map_or(0.0, |last| (now - last).clamp(0.0, 0.05) as f32);
         self.animate(dt);
         self.last_time = self.animating.then_some(now);
+        self.blink(now);
+        let theme = self.window_theme();
         for _attempt in 0..2 {
             let epoch = self.text.atlas_epoch;
             self.scene.quads.clear();
-            self.paint(root);
+            self.paint(root, &theme);
             if epoch == self.text.atlas_epoch {
                 break;
             }
         }
         self.stale = false;
-        Frame { quads: &self.scene.quads, background: BACKGROUND, atlas_dirty: self.text.take_dirty(), atlas: &self.text.atlas }
+        Frame { quads: &self.scene.quads, background: theme.background, atlas_dirty: self.text.take_dirty(), atlas: &self.text.atlas }
+    }
+
+    fn window_theme(&self) -> Rc<Theme> {
+        let (mut id, mut theme) = (self.root, Rc::default());
+        loop {
+            let node = &self.nodes[&id];
+            match &node.content {
+                Content::Themed(own) => theme = own.clone(),
+                Content::Component { .. } => {}
+                _ => return theme,
+            }
+            let Some(child) = node.children.first() else { return theme };
+            id = *child;
+        }
+    }
+
+    fn blink(&mut self, now: f64) {
+        let typing = self.active && self.focused.is_some_and(|id| self.is_input(id));
+        if !typing {
+            (self.caret_since, self.caret_shown) = (None, false);
+            return;
+        }
+        match self.caret_since {
+            Some(since) if now < since + BLINK => {}
+            Some(_) => (self.caret_since, self.caret_shown) = (Some(now), !self.caret_shown),
+            None => (self.caret_since, self.caret_shown) = (Some(now), true),
+        }
+    }
+
+    fn restart_caret(&mut self) {
+        self.caret_since = None;
+        self.stale = true;
+    }
+
+    fn is_input(&self, id: NodeId) -> bool {
+        matches!(self.nodes.get(&id), Some(Node { content: Content::Input { .. }, .. }))
     }
 
     fn depth(&self, mut id: NodeId) -> usize {
@@ -159,10 +251,11 @@ impl Ui {
     fn run(&mut self, id: NodeId) {
         let node = self.nodes.get_mut(&id).expect("a running component is mounted");
         let Content::Component { render, cells, .. } = &mut node.content else { return };
-        let (render, mut taken) = (render.clone(), mem::take(cells));
-        let element = render(&mut Cx { scope: id, cells: &mut taken, seen: Vec::new() });
+        let render = render.clone();
+        let mut cx = Cx { scope: id, cells: mem::take(cells), seen: Vec::new() };
+        let element = render(&mut cx);
         if let Some(Node { content: Content::Component { cells, .. }, .. }) = self.nodes.get_mut(&id) {
-            *cells = taken;
+            *cells = cx.cells;
         }
         self.reconcile(id, vec![element]);
     }
@@ -175,6 +268,11 @@ impl Ui {
                 let children = mem::take(&mut flex.children);
                 (Content::Flex(flex), children, false)
             }
+            Kind::Input(view) => {
+                let editor = Editor::new(&view.value);
+                (Content::Input { view, editor, scroll: 0.0, native: false }, Vec::new(), false)
+            }
+            Kind::Themed(theme, child) => (Content::Themed(theme), vec![*child], false),
             Kind::Component(kind, render) => (Content::Component { kind, render, cells: Vec::new() }, Vec::new(), true),
         };
         let node = Node {
@@ -216,7 +314,7 @@ impl Ui {
         let node = &self.nodes[&id];
         node.key == element.key
             && match (&node.content, &element.kind) {
-                (Content::Text { .. }, Kind::Text(_)) => true,
+                (Content::Text { .. }, Kind::Text(_)) | (Content::Input { .. }, Kind::Input(_)) | (Content::Themed(_), Kind::Themed(..)) => true,
                 (Content::Flex(old), Kind::Flex(new)) => old.press.is_some() == new.press.is_some(),
                 (Content::Component { kind: old, .. }, Kind::Component(new, _)) => old == new,
                 _ => false,
@@ -255,6 +353,16 @@ impl Ui {
                 *flex = new;
                 self.reconcile(id, children);
             }
+            (Content::Input { view, editor, .. }, Kind::Input(new)) => {
+                if new.on_change.is_none() && new.value != view.value {
+                    editor.replace_text(&new.value);
+                }
+                *view = new;
+            }
+            (Content::Themed(theme), Kind::Themed(new, child)) => {
+                *theme = new;
+                self.reconcile(id, vec![*child]);
+            }
             (Content::Component { render, .. }, Kind::Component(_, new)) => {
                 *render = new;
                 state::clear_dirty(id);
@@ -273,7 +381,19 @@ impl Ui {
                 let width = lines.iter().map(|l| self.text.run(l, view.size).width).fold(0.0, f32::max);
                 (width, lines.len() as f32 * view.size * LINE_HEIGHT)
             }
-            Content::Component { .. } => {
+            Content::Input { view, editor, scroll, native } => {
+                if view.on_change.is_some() && editor.composing.is_none() && editor.text != view.value {
+                    editor.replace_text(&view.value);
+                }
+                let width = view.width.min(max_w);
+                if !*native {
+                    let run = self.text.run(&editor.text, INPUT_FONT);
+                    let (room, caret) = ((width - 2.0 * INPUT_PADDING - CARET_WIDTH).max(0.0), run.x_at(editor.caret));
+                    *scroll = scroll.clamp((caret - room).max(0.0), caret).min((run.width - room).max(0.0));
+                }
+                (width, INPUT_HEIGHT)
+            }
+            Content::Component { .. } | Content::Themed(_) => {
                 children.iter().map(|c| self.measure(*c, max_w, max_h)).fold((0f32, 0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)))
             }
             Content::Flex(flex) => {
@@ -329,52 +449,100 @@ impl Ui {
         self.animating = false;
         for (id, node) in &mut self.nodes {
             node.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
-            node.press.target = f32::from(u8::from(self.pressed == Some(*id) && self.hovered == Some(*id)));
+            let pressed = match node.content {
+                Content::Input { .. } => self.focused == Some(*id),
+                _ => self.pressed == Some(*id) && self.hovered == Some(*id),
+            };
+            node.press.target = f32::from(u8::from(pressed));
             self.animating |= node.hover.step(dt);
             self.animating |= node.press.step(dt);
         }
     }
 
-    fn paint(&mut self, id: NodeId) {
+    fn paint(&mut self, id: NodeId, theme: &Rc<Theme>) {
         let node = &self.nodes[&id];
         let (rect, hover, press) = (node.rect, node.hover.value, node.press.value);
+        let mut inner = theme.clone();
         match &node.content {
             Content::Component { .. } => {}
+            Content::Themed(own) => inner = own.clone(),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
+                let ink = view.color.color(theme);
                 for (i, line) in lines.iter().enumerate() {
-                    paint_line(&mut self.text, &mut self.scene, self.scale, line, view, rect.x, rect.y + step * (i as f32 + 0.5));
+                    paint_line(&mut self.text, &mut self.scene, self.scale, line, view.size, ink, rect.x, rect.y + step * (i as f32 + 0.5));
                 }
             }
+            Content::Input { .. } => self.paint_input(id, theme),
             Content::Flex(flex) => {
-                let snapped = snap(rect, self.scale);
+                let (radius, mut fill) = (flex.radius.size(theme), flex.background.color(theme));
+                let mut body = snap(rect, self.scale);
                 if flex.press.is_some() {
-                    if self.focused == Some(id) {
-                        self.scene.rect(snapped.inset(-3.0, -3.0), flex.radius + 3.0, FOCUS.alpha(0.35));
+                    if self.focused == Some(id) && self.focus_ring {
+                        self.scene.rect(body.inset(-3.0, -3.0), radius + 3.0, theme.accent.alpha(0.45));
                     }
-                    let body = snapped.inset(press * 2.0, press * 1.2);
-                    self.scene.shadow(Rect { y: body.y + 2.0 + hover * 2.0, ..body }, flex.radius, 5.0 + hover * 6.0, SHADOW.alpha(0.14 + hover * 0.08));
-                    self.scene.rect(body, flex.radius, flex.background.mix(SHADOW, hover * 0.12 + press * 0.1));
-                } else if flex.background.0[3] > 0.0 {
-                    self.scene.rect(snapped, flex.radius, flex.background);
+                    body = body.inset(press * 2.0, press * 1.2);
+                    self.scene.shadow(Rect { y: body.y + 2.0 + hover * 2.0, ..body }, radius, 5.0 + hover * 6.0, theme.shadow.alpha(0.14 + hover * 0.08));
+                    fill = fill.mix(theme.text.alpha(fill.0[3]), hover * 0.06 + press * 0.06);
+                }
+                if let Some(border) = flex.border {
+                    self.scene.rect(body, radius, border.color(theme));
+                    self.scene.rect(body.inset(1.0, 1.0), (radius - 1.0).max(0.0), fill);
+                } else if fill.0[3] > 0.0 {
+                    self.scene.rect(body, radius, fill);
                 }
             }
         }
         for child in self.nodes[&id].children.clone() {
-            self.paint(child);
+            self.paint(child, &inner);
         }
     }
 
-    fn button_at(&self, x: f32, y: f32) -> Option<NodeId> {
+    fn paint_input(&mut self, id: NodeId, theme: &Theme) {
+        let node = &self.nodes[&id];
+        let Content::Input { view, editor, scroll, .. } = &node.content else { return };
+        let (body, focus, radius) = (snap(node.rect, self.scale), node.press.value, theme.control_radius);
+        if focus > 0.0 {
+            let ring = 3.0 * focus;
+            self.scene.rect(body.inset(-ring, -ring), radius + ring, theme.accent.alpha(0.28 * focus.min(1.0)));
+        }
+        let edge = theme.border.mix(theme.muted, node.hover.value * 0.4).mix(theme.accent, focus.clamp(0.0, 1.0));
+        self.scene.rect(body, radius, edge);
+        self.scene.rect(body.inset(1.0, 1.0), radius - 1.0, theme.surface);
+
+        let area = body.inset(INPUT_PADDING, 0.0);
+        let (x, middle) = (area.x - scroll, body.y + body.h / 2.0);
+        self.scene.clip = Some(Rect { w: area.w + CARET_WIDTH, ..area });
+        let run = self.text.run(&editor.text, INPUT_FONT);
+        let span = |r: &Range<usize>| (x + run.x_at(r.start), run.x_at(r.end) - run.x_at(r.start));
+        let selection = editor.selection();
+        let focused = self.focused == Some(id);
+        if focused && !selection.is_empty() {
+            let (x, w) = span(&selection);
+            self.scene.rect(Rect { x, y: middle - 12.0, w, h: 24.0 }, 0.0, theme.accent.alpha(0.3));
+        }
+        let (shown, ink) = if editor.text.is_empty() { (&view.placeholder, theme.muted) } else { (&editor.text, theme.text) };
+        paint_line(&mut self.text, &mut self.scene, self.scale, shown, INPUT_FONT, ink, x, middle);
+        if let Some(composing) = &editor.composing {
+            let (x, w) = span(composing);
+            self.scene.rect(Rect { x, y: middle + 11.0, w, h: 1.5 }, 0.0, theme.text);
+        }
+        if focused && self.caret_shown && selection.is_empty() {
+            self.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 11.0, w: CARET_WIDTH, h: 22.0 }, 0.0, theme.accent);
+        }
+        self.scene.clip = None;
+    }
+
+    fn target_at(&self, x: f32, y: f32) -> Option<NodeId> {
         fn find(ui: &Ui, id: NodeId, x: f32, y: f32) -> Option<NodeId> {
             let node = &ui.nodes[&id];
-            node.children.iter().rev().find_map(|c| find(ui, *c, x, y)).or_else(|| (is_button(node) && node.rect.contains(x, y)).then_some(id))
+            node.children.iter().rev().find_map(|c| find(ui, *c, x, y)).or_else(|| (is_focusable(node) && node.rect.contains(x, y)).then_some(id))
         }
         find(self, self.root, x, y)
     }
 
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
-        let hovered = self.button_at(x, y);
+        let hovered = self.target_at(x, y);
         self.stale |= hovered != self.hovered;
         self.hovered = hovered;
     }
@@ -386,7 +554,7 @@ impl Ui {
 
     pub fn pointer_pressed(&mut self, x: f32, y: f32) {
         self.pointer_moved(x, y);
-        self.pressed = self.hovered;
+        self.pressed = self.hovered.filter(|id| is_button(&self.nodes[id]));
         self.stale |= self.pressed.is_some();
     }
 
@@ -396,6 +564,15 @@ impl Ui {
         let pressed = self.pressed.take()?;
         self.stale = true;
         (self.hovered == Some(pressed)).then_some(pressed)
+    }
+
+    /// The mouse cursor to show, from the last pointer position.
+    pub fn cursor(&self) -> Cursor {
+        match self.hovered {
+            Some(id) if self.is_input(id) => Cursor::Text,
+            Some(_) => Cursor::Pointer,
+            None => Cursor::Default,
+        }
     }
 
     /// Runs a button's click action.
@@ -410,24 +587,143 @@ impl Ui {
         self.focused
     }
 
-    /// Shows the focus ring on a button, or on nothing.
-    pub fn set_focus(&mut self, id: Option<NodeId>) {
-        self.focused = id.filter(|id| self.nodes.get(id).is_some_and(is_button));
-        self.stale = true;
+    /// Moves the keyboard to a button or an input, or to nothing. `ring` marks a button that was reached from the keyboard.
+    pub fn set_focus(&mut self, id: Option<NodeId>, ring: bool) {
+        let id = id.filter(|id| self.nodes.get(id).is_some_and(is_focusable));
+        if id != self.focused {
+            self.finish_composing();
+        }
+        (self.focused, self.focus_ring) = (id, ring);
+        self.restart_caret();
     }
 
-    /// Moves focus to the next button in reading order, or the previous one, wrapping at the end.
+    fn focused_input(&mut self) -> Option<NodeId> {
+        self.focused.filter(|id| self.is_input(*id))
+    }
+
+    fn change(&mut self, id: NodeId, change: impl FnOnce(&mut Editor)) {
+        let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.nodes.get_mut(&id) else { return };
+        let before = editor.text.clone();
+        change(editor);
+        let report = (editor.text != before).then(|| view.on_change.clone()).flatten();
+        let text = editor.text.clone();
+        self.restart_caret();
+        if let Some(report) = report {
+            report(text);
+        }
+    }
+
+    /// Edits the focused input. Returns `false` when no input has the keyboard.
+    pub fn edit(&mut self, edit: Edit) -> bool {
+        let Some(id) = self.focused_input() else { return false };
+        self.change(id, |e| e.apply(edit));
+        true
+    }
+
+    /// Shows a syllable that an input method is still composing.
+    pub fn compose(&mut self, text: &str, caret: Option<usize>) {
+        if let Some(id) = self.focused_input() {
+            self.change(id, |e| e.compose(text, caret));
+        }
+    }
+
+    /// Adds text that an input method has finished.
+    pub fn commit(&mut self, text: &str) {
+        if let Some(id) = self.focused_input() {
+            self.change(id, |e| e.commit(text));
+        }
+    }
+
+    /// Keeps the syllable being composed as it is. The platform must also reset its input method.
+    pub fn finish_composing(&mut self) {
+        if let Some(id) = self.focused_input() {
+            self.change(id, Editor::finish_composing);
+        }
+    }
+
+    /// Whether typed text goes to an input.
+    pub fn accepts_text(&self) -> bool {
+        self.focused.is_some_and(|id| self.is_input(id))
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.focused.is_some_and(|id| matches!(&self.nodes[&id].content, Content::Input { editor, .. } if editor.composing.is_some()))
+    }
+
+    /// The selected text of the focused input.
+    pub fn selected_text(&self) -> Option<&str> {
+        match &self.nodes[&self.focused?].content {
+            Content::Input { editor, .. } => Some(editor.selected()).filter(|s| !s.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// Focuses the input under the pointer and puts the caret there. Returns `false` when there is none.
+    pub fn place_caret(&mut self, x: f32, y: f32, select: bool) -> bool {
+        let Some(id) = self.target_at(x, y).filter(|id| self.is_input(*id)) else { return false };
+        let select = select && self.focused == Some(id);
+        self.set_focus(Some(id), false);
+        self.finish_composing();
+        self.caret_to(id, x, select);
+        true
+    }
+
+    /// Stretches the selection of the focused input to the pointer, which may be outside it.
+    pub fn select_to(&mut self, x: f32) {
+        if let Some(id) = self.focused_input() {
+            self.caret_to(id, x, true);
+        }
+    }
+
+    fn caret_to(&mut self, id: NodeId, x: f32, select: bool) {
+        let Node { content: Content::Input { editor, scroll, .. }, rect, .. } = &self.nodes[&id] else { return };
+        let run = self.text.run(&editor.text, INPUT_FONT);
+        let at = run.byte_at(x - rect.x - INPUT_PADDING + scroll, editor.text.len());
+        self.change(id, |e| e.move_to(at, select));
+    }
+
+    /// Where the caret is, for an input method to put its window beside.
+    pub fn caret_rect(&self) -> Option<Rect> {
+        let node = &self.nodes[&self.focused?];
+        let Content::Input { editor, scroll, .. } = &node.content else { return None };
+        let x = self.text.cached_x(&editor.text, INPUT_FONT, editor.caret)?;
+        Some(Rect { x: node.rect.x + INPUT_PADDING + x - scroll, y: node.rect.y, w: CARET_WIDTH, h: node.rect.h })
+    }
+
+    /// Runs an input's submit action, unless a syllable is being composed.
+    pub fn submit(&mut self, id: NodeId) {
+        let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.nodes.get(&id) else { return };
+        if let (Some(action), None) = (view.on_submit.clone(), &editor.composing) {
+            action();
+        }
+    }
+
+    /// Takes over what a platform's own text field holds. The field then decides the selection and scrolling.
+    pub fn set_editing(&mut self, id: NodeId, new: Editing) {
+        if let Some(Node { content: Content::Input { scroll, native, .. }, .. }) = self.nodes.get_mut(&id) {
+            (*scroll, *native) = (new.scroll, true);
+        }
+        self.change(id, |e| {
+            let at = |i: usize| floor_boundary(&new.text, i);
+            (e.anchor, e.caret) = (at(new.selection.start), at(new.selection.end));
+            e.composing = new.composing.map(|c| at(c.start)..at(c.end)).filter(|c| !c.is_empty());
+            e.text = new.text;
+        });
+    }
+
+    /// Moves focus to the next button or input in reading order, or the previous one, wrapping at the end.
     pub fn move_focus(&mut self, backwards: bool) {
-        let buttons: Vec<_> = self.semantics().into_iter().filter(|s| s.role == Role::Button).map(|s| s.id).collect();
-        let at = buttons.iter().position(|id| Some(*id) == self.focused);
+        let stops: Vec<_> = self.semantics().into_iter().filter(|s| s.role != Role::Text).map(|s| s.id).collect();
+        let at = stops.iter().position(|id| Some(*id) == self.focused);
         let next = match (at, backwards) {
             (Some(i), false) => i + 1,
-            (Some(i), true) => i + buttons.len() - 1,
+            (Some(i), true) => i + stops.len() - 1,
             (None, false) => 0,
-            (None, true) => buttons.len().saturating_sub(1),
+            (None, true) => stops.len().saturating_sub(1),
         };
-        let target = buttons.get(next % buttons.len().max(1)).copied();
-        self.set_focus(target);
+        let target = stops.get(next % stops.len().max(1)).copied();
+        self.set_focus(target, true);
+        self.edit(Edit::SelectAll);
     }
 
     /// Lists what is on screen for assistive technology, as of the last frame.
@@ -440,11 +736,17 @@ impl Ui {
     fn describe(&self, id: NodeId, out: &mut Vec<Semantics>) {
         let node = &self.nodes[&id];
         if is_button(node) {
-            out.push(Semantics { id, role: Role::Button, label: self.label(id), rect: node.rect, font_size: 0.0 });
+            out.push(Semantics::new(id, Role::Button, self.label(id), node.rect, 0.0));
             return;
         }
-        if let Content::Text { view, .. } = &node.content {
-            out.push(Semantics { id, role: Role::Text, label: view.content.clone(), rect: node.rect, font_size: view.size });
+        match &node.content {
+            Content::Text { view, .. } => out.push(Semantics::new(id, Role::Text, view.content.clone(), node.rect, view.size)),
+            Content::Input { view, editor, .. } => out.push(Semantics {
+                value: editor.text.clone(),
+                placeholder: view.placeholder.clone(),
+                ..Semantics::new(id, Role::Input, view.label.clone(), node.rect, INPUT_FONT)
+            }),
+            _ => {}
         }
         node.children.iter().for_each(|c| self.describe(*c, out));
     }
@@ -468,26 +770,31 @@ fn is_button(node: &Node) -> bool {
     matches!(&node.content, Content::Flex(Flex { press: Some(_), .. }))
 }
 
+fn is_focusable(node: &Node) -> bool {
+    is_button(node) || matches!(node.content, Content::Input { .. })
+}
+
 fn snap(r: Rect, scale: f32) -> Rect {
     let s = |v: f32| (v * scale).round() / scale;
     let (x, y) = (s(r.x), s(r.y));
     Rect { x, y, w: s(r.x + r.w) - x, h: s(r.y + r.h) - y }
 }
 
-fn paint_line(text: &mut Text, scene: &mut Scene, scale: f32, line: &str, view: &view::Text, x: f32, middle: f32) {
-    let run = text.run(line, view.size);
+#[allow(clippy::too_many_arguments)]
+fn paint_line(text: &mut Text, scene: &mut Scene, scale: f32, line: &str, size: f32, ink: Color, x: f32, middle: f32) {
+    let run = text.run(line, size);
     let phases = if scale < 1.5 { f32::from(PHASES) } else { 1.0 };
-    let baseline = ((middle + view.size * BASELINE) * scale).round();
+    let baseline = ((middle + size * BASELINE) * scale).round();
     for glyph in &run.glyphs {
         let steps = ((x + glyph.x) * scale * phases).round();
         let (pixel, phase) = ((steps / phases).floor(), steps.rem_euclid(phases) as u8);
-        let cell = text.cell(glyph.font, glyph.id, view.size * scale, phase);
+        let cell = text.cell(glyph.font, glyph.id, size * scale, phase);
         if cell.w == 0 {
             continue;
         }
         let (w, h) = (cell.w as f32, cell.h as f32);
         let rect = Rect { x: (pixel + cell.left) / scale, y: (baseline - cell.top) / scale, w: w / scale, h: h / scale };
         let uv = [cell.u as f32, cell.v as f32, w, h].map(|v| v / ATLAS_SIZE as f32);
-        scene.glyph(rect, uv, view.color);
+        scene.glyph(rect, uv, ink);
     }
 }

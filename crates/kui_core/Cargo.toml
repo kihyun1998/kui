@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 harfrust = "0.16"
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
+unicode-segmentation = "1.14"

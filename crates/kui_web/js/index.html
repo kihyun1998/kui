@@ -8,8 +8,9 @@
 html, body { margin: 0; height: 100%; overflow: hidden }
 canvas { position: fixed; inset: 0; width: 100%; height: 100% }
 main { position: fixed; inset: 0 }
-main > * { position: absolute; margin: 0; padding: 0; border: 0; background: none; outline: none; color: transparent; white-space: pre-wrap }
+main > * { position: absolute; box-sizing: border-box; font-family: var(--fonts), sans-serif; font-weight: 400; margin: 0; padding: 0; border: 0; background: none; outline: none; color: transparent; white-space: pre-wrap }
 main > button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+main > input { padding: 0 14px; border-radius: 0; opacity: .01; appearance: none }
 main ::selection { background: rgb(37 99 235 / .28) }
 </style>
 <canvas aria-hidden="true"></canvas>

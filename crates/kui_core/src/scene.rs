@@ -76,6 +76,8 @@ pub trait Backend {
 #[derive(Default)]
 pub(crate) struct Scene {
     pub quads: Vec<Quad>,
+    /// Cuts glyphs and square-cornered rectangles at its left and right edges.
+    pub clip: Option<Rect>,
 }
 
 impl Scene {
@@ -91,7 +93,16 @@ impl Scene {
         self.push(r, [0.0, 0.0, 1.0, 0.0], color, uv);
     }
 
-    fn push(&mut self, r: Rect, params: [f32; 4], color: Color, uv: [f32; 4]) {
+    fn push(&mut self, mut r: Rect, params: [f32; 4], color: Color, mut uv: [f32; 4]) {
+        if let Some(clip) = self.clip {
+            let (left, right) = (r.x.max(clip.x), (r.x + r.w).min(clip.x + clip.w));
+            if right <= left {
+                return;
+            }
+            uv[0] += uv[2] * (left - r.x) / r.w;
+            uv[2] *= (right - left) / r.w;
+            (r.x, r.w) = (left, right - left);
+        }
         self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], params, color: color.0, uv });
     }
 }

@@ -1,19 +1,24 @@
 //! Runs kui in a desktop window, with winit for the window and wgpu for the GPU.
 
 mod gpu;
+mod keys;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpu::Gpu;
 pub use gpu::render_to_pixels;
-use kui_core::{Backend, Ui, on_wake};
+use keys::{Command, command};
+use kui_core::{Backend, Cursor, Edit, Ui, on_wake};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{Window, WindowId},
+    dpi::{LogicalPosition, LogicalSize},
+    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::ModifiersState,
+    window::{CursorIcon, Window, WindowId},
 };
 
 struct Wake;
@@ -25,6 +30,9 @@ struct Runner {
     window: Option<(Arc<Window>, Gpu)>,
     pointer: (f32, f32),
     modifiers: ModifiersState,
+    selecting: bool,
+    cursor: Cursor,
+    clipboard: Option<arboard::Clipboard>,
     start: Instant,
 }
 
@@ -35,8 +43,18 @@ pub fn run(ui: Ui, title: String, size: (f32, f32)) {
     on_wake(move || {
         let _ = proxy.send_event(Wake);
     });
-    let mut runner =
-        Runner { ui, title, size, window: None, pointer: (0.0, 0.0), modifiers: ModifiersState::empty(), start: Instant::now() };
+    let mut runner = Runner {
+        ui,
+        title,
+        size,
+        window: None,
+        pointer: (0.0, 0.0),
+        modifiers: ModifiersState::empty(),
+        selecting: false,
+        cursor: Cursor::Default,
+        clipboard: arboard::Clipboard::new().ok(),
+        start: Instant::now(),
+    };
     events.run_app(&mut runner).expect("the event loop ends normally");
 }
 
@@ -55,20 +73,73 @@ impl Runner {
         if !gpu.draw(&frame) {
             window.request_redraw();
         }
+        window.set_ime_allowed(self.ui.accepts_text());
+        if let Some(r) = self.ui.caret_rect() {
+            window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+        }
+    }
+
+    /// Runs `change`, and drops what the input method still holds if that ended a composition.
+    fn change<R>(&mut self, change: impl FnOnce(&mut Ui) -> R) -> R {
+        let composing = self.ui.is_composing();
+        let result = change(&mut self.ui);
+        if composing && !self.ui.is_composing()
+            && let Some((window, _)) = &self.window
+        {
+            keys::reset_input_method(window);
+        }
+        result
+    }
+
+    fn copy(&mut self) -> bool {
+        match (self.ui.selected_text(), &mut self.clipboard) {
+            (Some(text), Some(clipboard)) => clipboard.set_text(text).is_ok(),
+            _ => false,
+        }
     }
 
     fn key(&mut self, event: KeyEvent) {
         if event.state != ElementState::Pressed {
             return;
         }
-        match event.logical_key {
-            Key::Named(NamedKey::Tab) => self.ui.move_focus(self.modifiers.shift_key()),
-            Key::Named(NamedKey::Enter | NamedKey::Space) if !event.repeat => {
+        match command(&event, self.modifiers, self.ui.accepts_text()) {
+            Some(Command::Edit(edit)) => {
+                self.change(|ui| ui.edit(edit));
+            }
+            Some(Command::MoveFocus { backwards }) => self.change(|ui| ui.move_focus(backwards)),
+            Some(Command::Submit) if !event.repeat => {
+                if let Some(id) = self.ui.focused() {
+                    self.ui.submit(id);
+                }
+            }
+            Some(Command::Activate) if !event.repeat => {
                 if let Some(id) = self.ui.focused() {
                     self.ui.activate(id);
                 }
             }
+            Some(Command::Copy) => {
+                self.copy();
+            }
+            Some(Command::Cut) => {
+                if self.copy() {
+                    self.change(|ui| ui.edit(Edit::Insert(String::new())));
+                }
+            }
+            Some(Command::Paste) => {
+                if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
+                    self.change(|ui| ui.edit(Edit::Insert(text)));
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn ime(&mut self, event: Ime) {
+        match event {
+            Ime::Enabled => {}
+            Ime::Preedit(text, caret) => self.ui.compose(&text, caret.map(|(_, end)| end)),
+            Ime::Commit(text) => self.ui.commit(&text),
+            Ime::Disabled => self.ui.finish_composing(),
         }
     }
 }
@@ -95,18 +166,33 @@ impl ApplicationHandler<Wake> for Runner {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => self.key(event),
+            WindowEvent::Ime(event) => self.ime(event),
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.change(Ui::finish_composing);
+                }
+                self.ui.set_active(focused);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self.window.as_ref().map_or(1.0, |(w, _)| w.scale_factor());
                 let at = position.to_logical::<f32>(scale);
                 self.pointer = (at.x, at.y);
                 self.ui.pointer_moved(at.x, at.y);
+                if self.selecting {
+                    self.ui.select_to(at.x);
+                }
             }
             WindowEvent::CursorLeft { .. } => self.ui.pointer_left(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                self.ui.set_focus(None);
-                self.ui.pointer_pressed(x, y);
+                let extend = self.modifiers.shift_key();
+                self.selecting = self.change(|ui| ui.place_caret(x, y, extend));
+                if !self.selecting {
+                    self.change(|ui| ui.set_focus(None, false));
+                    self.ui.pointer_pressed(x, y);
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                self.selecting = false;
                 if let Some(id) = self.ui.pointer_released(x, y) {
                     self.ui.activate(id);
                 }
@@ -115,11 +201,24 @@ impl ApplicationHandler<Wake> for Runner {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some((window, _)) = &self.window
-            && self.ui.needs_frame()
-        {
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let Some((window, _)) = &self.window else { return };
+        if self.cursor != self.ui.cursor() {
+            self.cursor = self.ui.cursor();
+            window.set_cursor(match self.cursor {
+                Cursor::Default => CursorIcon::Default,
+                Cursor::Pointer => CursorIcon::Pointer,
+                Cursor::Text => CursorIcon::Text,
+            });
+        }
+        let blink = self.ui.wake_at().map(|at| self.start + Duration::from_secs_f64(at));
+        let due = blink.is_some_and(|at| at <= Instant::now());
+        if self.ui.needs_frame() || due {
             window.request_redraw();
         }
+        events.set_control_flow(match blink {
+            Some(at) if !due => ControlFlow::WaitUntil(at),
+            _ => ControlFlow::Wait,
+        });
     }
 }

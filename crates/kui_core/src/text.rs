@@ -9,12 +9,27 @@ pub(crate) struct Glyph {
     pub font: usize,
     pub id: u32,
     pub x: f32,
+    /// Where the text this glyph draws starts.
+    pub byte: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct Run {
     pub glyphs: Vec<Glyph>,
     pub width: f32,
+}
+
+impl Run {
+    /// How far into the line the text at `byte` starts.
+    pub fn x_at(&self, byte: usize) -> f32 {
+        self.glyphs.iter().find(|g| g.byte >= byte).map_or(self.width, |g| g.x)
+    }
+
+    /// The nearest place for a caret to `x`, given the length of the text.
+    pub fn byte_at(&self, x: f32, len: usize) -> usize {
+        let ends = self.glyphs.iter().skip(1).map(|g| (g.byte, g.x)).chain([(len, self.width)]);
+        self.glyphs.iter().zip(ends).find(|(g, (_, end))| x < (g.x + end) / 2.0).map_or(len, |(g, _)| g.byte)
+    }
 }
 
 /// Where a glyph sits in the atlas, and its offset from the pen in physical pixels.
@@ -109,6 +124,11 @@ impl Text {
         run
     }
 
+    /// [`Run::x_at`] for a line that was already shaped.
+    pub fn cached_x(&self, text: &str, size: f32, byte: usize) -> Option<f32> {
+        self.runs.get(&(size.to_bits(), text.to_string())).map(|run| run.x_at(byte))
+    }
+
     fn shape(&self, text: &str, size: f32) -> Run {
         let mut run = Run::default();
         if self.faces.is_empty() {
@@ -127,7 +147,7 @@ impl Text {
             shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new()).expect("the default shaper accepts any text");
             let k = size / face.units_per_em;
             for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
-                run.glyphs.push(Glyph { font, id: info.glyph_id, x: run.width + pos.x_offset as f32 * k });
+                run.glyphs.push(Glyph { font, id: info.glyph_id, x: run.width + pos.x_offset as f32 * k, byte: start + info.cluster as usize });
                 run.width += pos.x_advance as f32 * k;
             }
             start = end;

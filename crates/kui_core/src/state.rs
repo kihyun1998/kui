@@ -144,13 +144,13 @@ pub(crate) struct Cell {
 }
 
 /// What a component function uses to reach its own state.
-pub struct Cx<'a> {
+pub struct Cx {
     pub(crate) scope: ScopeId,
-    pub(crate) cells: &'a mut Vec<Cell>,
+    pub(crate) cells: Vec<Cell>,
     pub(crate) seen: Vec<&'static Location<'static>>,
 }
 
-impl Cx<'_> {
+impl Cx {
     /// Returns this component's state for this line of code, creating it the first time.
     ///
     /// The line identifies the state, so a call may sit inside an `if`. Calls repeated in a loop are told apart by their order.

@@ -1,11 +1,11 @@
 # kui
 
-One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text, buttons and simple layout work on macOS and in the browser.
+One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text, buttons, one-line text fields, themes and simple layout work on macOS and in the browser.
 
 ```rust
 use kui::prelude::*;
 
-fn counter(cx: &mut Cx) -> impl View + use<> {
+fn counter(cx: &mut Cx) -> impl View {
     let count = cx.state(|| 0);
     column((
         text(format!("{}", count.get())).size(48.0),
@@ -14,11 +14,12 @@ fn counter(cx: &mut Cx) -> impl View + use<> {
 }
 ```
 
-## Run the counter
+## Run the examples
 
 ```sh
 cargo run -p counter     # desktop window
-cargo web counter        # http://localhost:8933
+cargo run -p form        # Korean input and a dark theme
+cargo web counter        # http://localhost:8933, and the same for `form`
 ```
 
 The web build needs `rustup target add wasm32-unknown-unknown`.

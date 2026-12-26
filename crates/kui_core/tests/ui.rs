@@ -1,6 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
-use kui_core::{Align, Cx, Role, Semantics, State, Ui, View, button, column, component, keyed, on_wake, row, text};
+use kui_core::{
+    Align, Boundary, Color, Cx, Edit, Editing, Role, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, on_wake, row, text, themed,
+};
 
 fn font() -> Vec<Vec<u8>> {
     vec![include_bytes!("../../../assets/fonts/NotoSansKR-counter.ttf").to_vec()]
@@ -31,7 +33,7 @@ fn click(ui: &mut Ui, label: &str) {
     ui.frame(0.0);
 }
 
-fn counter(cx: &mut Cx) -> impl View + use<> {
+fn counter(cx: &mut Cx) -> impl View {
     let count = cx.state(|| 0);
     column((text(format!("{}회", count.get())), button("증가").on_click(move || count.update(|n| *n += 1))))
 }
@@ -57,12 +59,12 @@ fn releasing_outside_the_button_does_not_click() {
 fn only_the_changed_component_runs_again() {
     let (outer, inner) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (o, i) = (outer.clone(), inner.clone());
-    let mut ui = screen(component(move |_| {
+    let mut ui = screen(component(move |_: &mut Cx| {
         o.set(o.get() + 1);
         let i = i.clone();
         component(move |cx: &mut Cx| {
             i.set(i.get() + 1);
-            counter(cx)
+            counter(cx).into_element()
         })
     }));
     click(&mut ui, "증가");
@@ -75,7 +77,7 @@ fn animation_does_not_run_components() {
     let r = runs.clone();
     let mut ui = screen(component(move |cx: &mut Cx| {
         r.set(r.get() + 1);
-        counter(cx)
+        counter(cx).into_element()
     }));
     let at = find(&ui, "증가").rect;
     ui.pointer_moved(at.x + 5.0, at.y + 5.0);
@@ -207,4 +209,145 @@ fn focus_moves_through_buttons_and_wraps() {
     }
     assert_eq!(seen, [Some(a), Some(b), Some(a), Some(b)]);
     assert!(ui.semantics().iter().any(|s| s.role == Role::Text));
+}
+
+fn value(ui: &Ui) -> String {
+    ui.semantics().into_iter().find(|s| s.role == Role::Input).expect("an input").value
+}
+
+fn focus_input(ui: &mut Ui) {
+    let id = ui.semantics().into_iter().find(|s| s.role == Role::Input).expect("an input").id;
+    ui.set_focus(Some(id), false);
+}
+
+fn name_form(cx: &mut Cx) -> impl View {
+    let name = cx.state(String::new);
+    let sent = cx.state(|| 0);
+    column((
+        input("name", name.get()).on_change(move |v| name.set(v)).on_submit(move || sent.update(|n| *n += 1)),
+        text(format!("hello {}", name.get())),
+        text(format!("sent {}", sent.get())),
+    ))
+}
+
+#[test]
+fn the_app_sees_a_syllable_while_it_is_composed() {
+    let mut ui = screen(component(name_form));
+    focus_input(&mut ui);
+    let mut seen = Vec::new();
+    for step in ["ㅎ", "하", "한"] {
+        ui.compose(step, None);
+        ui.frame(0.0);
+        seen.push(labels(&ui)[1].clone());
+    }
+    assert_eq!(seen, ["hello ㅎ", "hello 하", "hello 한"]);
+    let id = ui.focused().unwrap();
+    ui.submit(id);
+    ui.frame(0.0);
+    assert_eq!(labels(&ui)[2], "sent 0", "Enter that finishes a syllable must not submit");
+    ui.commit("한");
+    ui.submit(id);
+    ui.frame(0.0);
+    assert_eq!((value(&ui), labels(&ui)[2].clone()), ("한".into(), "sent 1".into()));
+}
+
+#[test]
+fn an_app_can_refuse_a_change() {
+    let mut ui = screen(component(|cx: &mut Cx| {
+        let digits = cx.state(String::new);
+        input("digits", digits.get()).on_change(move |v| digits.set(v.chars().filter(char::is_ascii_digit).collect()))
+    }));
+    focus_input(&mut ui);
+    for c in ["1", "a", "2"] {
+        ui.edit(Edit::Insert(c.into()));
+        ui.frame(0.0);
+    }
+    assert_eq!(value(&ui), "12");
+}
+
+#[test]
+fn an_input_without_on_change_keeps_its_own_text() {
+    let mut ui = screen(component(|cx: &mut Cx| {
+        let n = cx.state(|| 0);
+        column((input("free", "a"), button(format!("n{}", n.get())).on_click(move || n.update(|n| *n += 1))))
+    }));
+    focus_input(&mut ui);
+    ui.edit(Edit::Insert("b".into()));
+    click(&mut ui, "n0");
+    assert_eq!((value(&ui), labels(&ui)[1].clone()), ("ab".into(), "n1".into()));
+}
+
+#[test]
+fn a_click_and_a_drag_select_the_text_between() {
+    let mut ui = screen(column(input("i", "abcdef").width(200.0)));
+    let r = ui.semantics()[0].rect;
+    let y = r.y + r.h / 2.0;
+    assert!(ui.place_caret(r.x + 1.0, y, false));
+    assert_eq!(ui.selected_text(), None);
+    ui.select_to(r.x + 500.0);
+    assert_eq!(ui.selected_text(), Some("abcdef"));
+    assert!(!ui.place_caret(r.x, r.y + r.h + 50.0, false));
+}
+
+#[test]
+fn a_long_value_scrolls_to_keep_the_caret_inside() {
+    let mut ui = screen(column(input("i", "").width(120.0)));
+    let r = ui.semantics()[0].rect;
+    focus_input(&mut ui);
+    let inside = |ui: &Ui| {
+        let c = ui.caret_rect().unwrap();
+        assert!(c.x >= r.x && c.x + c.w <= r.x + r.w, "{c:?} is outside {r:?}");
+    };
+    ui.edit(Edit::Insert("a long line of text that does not fit".into()));
+    ui.frame(0.0);
+    inside(&ui);
+    ui.edit(Edit::Left { to: Boundary::Line, select: false });
+    ui.frame(0.0);
+    inside(&ui);
+}
+
+#[test]
+fn a_browser_field_can_drive_an_input() {
+    let mut ui = screen(component(name_form));
+    let id = ui.semantics()[0].id;
+    ui.set_focus(Some(id), false);
+    ui.set_editing(id, Editing { text: "한글".into(), selection: 6..6, composing: Some(3..6), scroll: 0.0 });
+    ui.frame(0.0);
+    assert_eq!((labels(&ui)[1].as_str(), ui.is_composing()), ("hello 한글", true));
+    ui.set_editing(id, Editing { text: "한글".into(), selection: 0..6, composing: None, scroll: 0.0 });
+    assert_eq!(ui.selected_text(), Some("한글"));
+}
+
+#[test]
+fn the_caret_blinks_only_while_an_input_has_the_keyboard() {
+    let mut ui = screen(component(name_form));
+    assert_eq!(ui.wake_at(), None);
+    focus_input(&mut ui);
+    ui.frame(1.0);
+    let quads = |ui: &mut Ui, at: f64| ui.frame(at).quads.len();
+    while ui.needs_frame() {
+        ui.frame(1.1);
+        ui.frame(1.15);
+    }
+    let on = quads(&mut ui, 1.2);
+    let next = ui.wake_at().unwrap();
+    assert_eq!(quads(&mut ui, next), on - 1);
+    ui.set_active(false);
+    ui.frame(3.0);
+    assert_eq!(ui.wake_at(), None);
+}
+
+#[test]
+fn a_theme_reaches_the_window_and_everything_inside_it() {
+    let odd = Theme { accent: Color::rgb(1, 2, 3), background: Color::rgb(9, 9, 9), ..Theme::dark() };
+    let box_of = |c: Token| column("a").background(c).padding(4.0);
+    let mut ui = Ui::new(component({
+        let odd = odd.clone();
+        move |_: &mut Cx| themed(odd.clone(), column((box_of(Token::Accent), themed(Theme::light(), box_of(Token::Accent)))))
+    }), font());
+    ui.resize(200.0, 200.0, 1.0);
+    let frame = ui.frame(0.0);
+    assert_eq!(frame.background, odd.background);
+    let boxes: Vec<_> = frame.quads.iter().filter(|q| q.params[2] == 0.0).map(|q| q.color).collect();
+    assert_eq!(boxes, [odd.accent.0, Theme::light().accent.0]);
 }

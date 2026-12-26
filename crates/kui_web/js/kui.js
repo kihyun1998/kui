@@ -89,29 +89,80 @@ const readText = (at, length) => decoder.decode(bytes(at, length));
 
 let app;
 let scheduled = false;
+let timer = 0;
 function schedule() {
   if (scheduled) return;
   scheduled = true;
+  clearTimeout(timer);
   requestAnimationFrame((now) => {
     scheduled = false;
-    if (app.kui_frame(now)) schedule();
+    const wait = app.kui_frame(now);
+    if (wait === 0) schedule();
+    else if (wait > 0) timer = setTimeout(schedule, wait);
   });
 }
+
+const encoder = new TextEncoder();
+let composing = null;
+
+function sendInput(input) {
+  const { value, selectionStart, selectionEnd, selectionDirection, scrollLeft } = input;
+  const text = encoder.encode(value);
+  bytes(app.kui_typed(text.length), text.length).set(text);
+  const at = (index) => encoder.encode(value.slice(0, index)).length;
+  const [anchor, caret] = selectionDirection === 'backward' ? [selectionEnd, selectionStart] : [selectionStart, selectionEnd];
+  const [start, end] = composing?.input === input ? [composing.start, composing.end] : [0, 0];
+  app.kui_edit(Number(input.dataset.id), at(anchor), at(caret), at(start), at(end), scrollLeft);
+  schedule();
+}
+
+function connectInput(input) {
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.addEventListener('compositionstart', () => {
+    composing = { input, start: input.selectionStart, end: input.selectionStart };
+  });
+  input.addEventListener('compositionupdate', (event) => {
+    composing.end = composing.start + event.data.length;
+  });
+  input.addEventListener('compositionend', () => {
+    composing = null;
+    sendInput(input);
+  });
+  input.addEventListener('input', () => sendInput(input));
+  input.addEventListener('scroll', () => sendInput(input));
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    app.kui_submit(Number(input.dataset.id));
+    schedule();
+  });
+}
+document.addEventListener('selectionchange', () => {
+  const input = document.activeElement;
+  if (input.matches('main > input') && composing?.input !== input) sendInput(input);
+});
 
 const elements = new Map();
 function describe(items) {
   const old = new Map(elements);
-  items.forEach(([id, role, x, y, w, h, fontSize, label], i) => {
+  items.forEach(([id, tag, x, y, w, h, fontSize, label, value, placeholder], i) => {
     let element = elements.get(id);
     if (!element) {
-      element = document.createElement(role === 'button' ? 'button' : 'span');
+      element = document.createElement(tag);
       element.dataset.id = id;
       elements.set(id, element);
+      if (tag === 'input') connectInput(element);
     }
     old.delete(id);
-    if (element.textContent !== label) element.textContent = label;
+    if (tag === 'input') {
+      element.setAttribute('aria-label', label);
+      element.placeholder = placeholder;
+      if (element.value !== value && composing?.input !== element) element.value = value;
+    } else if (element.textContent !== label) {
+      element.textContent = label;
+    }
     const line = fontSize ? `font-size:${fontSize}px;line-height:1.5;` : '';
-    element.style.cssText = `left:${x}px;top:${y}px;width:${Math.ceil(w)}px;height:${h}px;${line}`;
+    element.style.cssText = `left:${x}px;top:${y}px;width:${tag === 'span' ? Math.ceil(w) : w}px;height:${h}px;${line}`;
     if (main.children[i] !== element) main.insertBefore(element, main.children[i] ?? null);
   });
   for (const [id, element] of old) {
@@ -120,8 +171,16 @@ function describe(items) {
   }
 }
 
+const fontNames = [];
+
 const imports = {
   wake: schedule,
+  load_font(at, length) {
+    const name = `kui-${fontNames.length}`;
+    fontNames.push(name);
+    document.fonts.add(new FontFace(name, bytes(at, length).slice()));
+    document.documentElement.style.setProperty('--fonts', fontNames.join(','));
+  },
   set_title: (at, length) => { document.title = readText(at, length); },
   resize_canvas(width, height, scale) {
     canvas.width = width;
@@ -165,18 +224,23 @@ addEventListener('pointerup', (event) => {
 addEventListener('pointercancel', pointer(3));
 document.documentElement.addEventListener('pointerleave', pointer(3));
 
-const buttonId = (event) => Number(event.target.closest?.('button')?.dataset.id ?? 0);
+const idOf = (element) => Number(element.closest?.('main > button, main > input')?.dataset.id ?? 0);
 main.addEventListener('click', (event) => {
-  const id = buttonId(event);
-  if (id) app.kui_activate(id);
+  if (event.target.closest('button')) app.kui_activate(idOf(event.target));
 });
 // The browser can fire focus events while a frame is removing an element, and the app cannot be entered twice.
-const setFocus = (id) => queueMicrotask(() => {
-  app.kui_focus(id);
+const setFocus = (id, ring) => queueMicrotask(() => {
+  app.kui_focus(id, ring);
   schedule();
 });
-main.addEventListener('focusin', (event) => setFocus(event.target.matches(':focus-visible') ? buttonId(event) : 0));
-main.addEventListener('focusout', () => setFocus(0));
+main.addEventListener('focusin', ({ target }) => setFocus(idOf(target), target.matches('button:focus-visible') ? 1 : 0));
+main.addEventListener('focusout', () => setFocus(0, 0));
+const setActive = (active) => () => {
+  app.kui_active(active);
+  schedule();
+};
+addEventListener('focus', setActive(1));
+addEventListener('blur', setActive(0));
 
 canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
 canvas.addEventListener('webglcontextrestored', () => {

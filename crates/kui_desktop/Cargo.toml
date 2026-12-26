@@ -11,3 +11,7 @@ kui_core.workspace = true
 wgpu = "31"
 winit = "0.30"
 pollster = "0.4"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

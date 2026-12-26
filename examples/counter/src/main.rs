@@ -1,6 +1,6 @@
 use kui::prelude::*;
 
-fn counter(cx: &mut Cx) -> impl View + use<> {
+fn counter(cx: &mut Cx) -> impl View {
     let count = cx.state(|| 0);
     column((
         text(format!("{}회", count.get())).size(48.0),

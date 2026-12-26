@@ -3,7 +3,7 @@
 //! ```no_run
 //! use kui::prelude::*;
 //!
-//! fn counter(cx: &mut Cx) -> impl View + use<> {
+//! fn counter(cx: &mut Cx) -> impl View {
 //!     let count = cx.state(|| 0);
 //!     column((
 //!         text(format!("{}", count.get())),
@@ -16,10 +16,13 @@
 //! }
 //! ```
 
-pub use kui_core::{Align, Button, Children, Color, Cx, Element, Flex, State, Text, View, button, column, component, keyed, row, text};
+pub use kui_core::{
+    Align, Button, Children, Color, Component, Cx, Element, Flex, Input, Paint, Radius, State, Text, Theme, Token, View, button, column, component, input, keyed, row, text,
+    themed,
+};
 
 pub mod prelude {
-    pub use crate::{Align, App, Color, Cx, State, View, button, column, component, keyed, row, text};
+    pub use crate::{Align, App, Color, Cx, Radius, State, Theme, Token, View, button, column, component, input, keyed, row, text, themed};
 }
 
 /// An application: one root component and its window.
@@ -31,7 +34,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new<V: View, F: Fn(&mut Cx) -> V + 'static>(root: F) -> Self {
+    pub fn new<F: for<'a> Component<'a> + 'static>(root: F) -> Self {
         Self { root: component(root), title: "kui".into(), size: (480.0, 360.0), fonts: Vec::new() }
     }
 
@@ -53,6 +56,8 @@ impl App {
     }
 
     pub fn run(self) {
+        #[cfg(target_arch = "wasm32")]
+        self.fonts.iter().for_each(|font| kui_web::add_font(font));
         let ui = kui_core::Ui::new(self.root, self.fonts);
         #[cfg(target_arch = "wasm32")]
         kui_web::run(ui, self.title);
