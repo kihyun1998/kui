@@ -1,0 +1,62 @@
+//! kui: one Rust UI for the desktop and the web, drawn by its own renderer.
+//!
+//! ```no_run
+//! use kui::prelude::*;
+//!
+//! fn counter(cx: &mut Cx) -> impl View + use<> {
+//!     let count = cx.state(|| 0);
+//!     column((
+//!         text(format!("{}", count.get())),
+//!         button("+1").on_click(move || count.update(|n| *n += 1)),
+//!     ))
+//! }
+//!
+//! fn main() {
+//!     App::new(counter).title("Counter").run();
+//! }
+//! ```
+
+pub use kui_core::{Align, Button, Children, Color, Cx, Element, Flex, State, Text, View, button, column, component, keyed, row, text};
+
+pub mod prelude {
+    pub use crate::{Align, App, Color, Cx, State, View, button, column, component, keyed, row, text};
+}
+
+/// An application: one root component and its window.
+pub struct App {
+    root: Element,
+    title: String,
+    size: (f32, f32),
+    fonts: Vec<Vec<u8>>,
+}
+
+impl App {
+    pub fn new<V: View, F: Fn(&mut Cx) -> V + 'static>(root: F) -> Self {
+        Self { root: component(root), title: "kui".into(), size: (480.0, 360.0), fonts: Vec::new() }
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// The first size of a desktop window. A browser decides its own.
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = (width, height);
+        self
+    }
+
+    /// Adds a TrueType or OpenType font. Each character uses the first added font that has it. Text needs at least one.
+    pub fn font(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.fonts.push(data.into());
+        self
+    }
+
+    pub fn run(self) {
+        let ui = kui_core::Ui::new(self.root, self.fonts);
+        #[cfg(target_arch = "wasm32")]
+        kui_web::run(ui, self.title);
+        #[cfg(not(target_arch = "wasm32"))]
+        kui_desktop::run(ui, self.title, self.size);
+    }
+}

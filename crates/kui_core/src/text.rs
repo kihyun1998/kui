@@ -1,0 +1,322 @@
+use std::{collections::BTreeMap, rc::Rc};
+
+use harfrust::{Buffer, Font, ShapeOptions, ShaperFont, shape};
+use skrifa::{DrawMemory, GlyphId, ScalerFont, font::glyph::outline::PathSink};
+
+use crate::scene::{ATLAS_SIZE, DirtyRows};
+
+pub(crate) struct Glyph {
+    pub font: usize,
+    pub id: u32,
+    pub x: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct Run {
+    pub glyphs: Vec<Glyph>,
+    pub width: f32,
+}
+
+/// Where a glyph sits in the atlas, and its offset from the pen in physical pixels.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Cell {
+    pub u: usize,
+    pub v: usize,
+    pub w: usize,
+    pub h: usize,
+    pub left: f32,
+    pub top: f32,
+}
+
+struct Face {
+    font: Font,
+    units_per_em: f32,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CellKey {
+    font: usize,
+    glyph: u32,
+    size_bits: u32,
+    phase: u8,
+}
+
+pub(crate) struct Text {
+    faces: Vec<Face>,
+    runs: BTreeMap<(u32, String), Rc<Run>>,
+    cells: BTreeMap<CellKey, Cell>,
+    pub atlas: Vec<u8>,
+    dirty: Option<DirtyRows>,
+    pen: Pen,
+    /// Goes up when the atlas is emptied, which makes quads built before it wrong.
+    pub atlas_epoch: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Pen {
+    x: usize,
+    y: usize,
+    row_height: usize,
+}
+
+const START: Pen = Pen { x: 1, y: 1, row_height: 0 };
+const MAX_RUNS: usize = 4096;
+pub(crate) const PHASES: u8 = 4;
+
+impl Text {
+    pub fn new(fonts: Vec<Vec<u8>>) -> Self {
+        let faces = fonts
+            .into_iter()
+            .map(|data| {
+                let units_per_em = units_per_em(&data).expect("a font passed to kui must have a `head` table");
+                let font = Font::new(data, 0).expect("a font passed to kui must be OpenType or TrueType");
+                Face { font, units_per_em }
+            })
+            .collect();
+        Self {
+            faces,
+            runs: BTreeMap::new(),
+            cells: BTreeMap::new(),
+            atlas: vec![0; ATLAS_SIZE * ATLAS_SIZE],
+            dirty: None,
+            pen: START,
+            atlas_epoch: 0,
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Option<DirtyRows> {
+        self.dirty.take()
+    }
+
+    pub fn mark_all_dirty(&mut self) {
+        self.dirty = Some(DirtyRows { start: 0, end: ATLAS_SIZE });
+    }
+
+    fn face_for(&self, c: char) -> usize {
+        self.faces.iter().position(|f| f.font.charmap().map_unicode(c).is_some()).unwrap_or(0)
+    }
+
+    pub fn run(&mut self, text: &str, size: f32) -> Rc<Run> {
+        let key = (size.to_bits(), text.to_string());
+        if let Some(run) = self.runs.get(&key) {
+            return run.clone();
+        }
+        let run = Rc::new(self.shape(text, size));
+        if self.runs.len() >= MAX_RUNS {
+            self.runs.clear();
+        }
+        self.runs.insert(key, run.clone());
+        run
+    }
+
+    fn shape(&self, text: &str, size: f32) -> Run {
+        let mut run = Run::default();
+        if self.faces.is_empty() {
+            return run;
+        }
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((_, c)) = chars.next() {
+            let font = self.face_for(c);
+            while chars.next_if(|(_, next)| self.face_for(*next) == font).is_some() {}
+            let end = chars.peek().map_or(text.len(), |(at, _)| *at);
+            let face = &self.faces[font];
+            let mut buffer = Buffer::new();
+            buffer.push_str(&text[start..end]);
+            buffer.guess_segment_properties();
+            shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new()).expect("the default shaper accepts any text");
+            let k = size / face.units_per_em;
+            for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                run.glyphs.push(Glyph { font, id: info.glyph_id, x: run.width + pos.x_offset as f32 * k });
+                run.width += pos.x_advance as f32 * k;
+            }
+            start = end;
+        }
+        run
+    }
+
+    /// Breaks text into lines no wider than `max`, at spaces, or inside a word that is too long on its own.
+    pub fn wrap(&mut self, text: &str, size: f32, max: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let mut line = String::new();
+            for word in paragraph.split_inclusive(' ') {
+                if self.run(format!("{line}{word}").trim_end(), size).width <= max {
+                    line.push_str(word);
+                    continue;
+                }
+                if !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                }
+                for c in word.chars() {
+                    line.push(c);
+                    if line.chars().count() > 1 && self.run(line.trim_end(), size).width > max {
+                        line.pop();
+                        lines.push(std::mem::replace(&mut line, c.to_string()));
+                    }
+                }
+            }
+            lines.push(line);
+        }
+        for line in &mut lines {
+            line.truncate(line.trim_end().len());
+        }
+        lines
+    }
+
+    pub fn cell(&mut self, font: usize, glyph: u32, size: f32, phase: u8) -> Cell {
+        let key = CellKey { font, glyph, size_bits: size.to_bits(), phase };
+        if let Some(cell) = self.cells.get(&key) {
+            return *cell;
+        }
+        let mut path = Lines::default();
+        if let Some(outline) = ScalerFont::unhinted(self.faces[font].font.clone(), Some(size)).outline(GlyphId::new(glyph)) {
+            let _ = outline.draw(DrawMemory::Scratch, &mut path);
+        }
+        let cell = self.rasterize(&path.segs, f32::from(phase) / f32::from(PHASES));
+        self.cells.insert(key, cell);
+        cell
+    }
+
+    fn rasterize(&mut self, segs: &[[f32; 4]], dx: f32) -> Cell {
+        if segs.is_empty() {
+            return Cell::default();
+        }
+        let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in segs.iter().flat_map(|s| [[s[0], s[1]], [s[2], s[3]]]) {
+            min = [min[0].min(p[0]), min[1].min(p[1])];
+            max = [max[0].max(p[0]), max[1].max(p[1])];
+        }
+        let (left, top) = ((min[0] + dx).floor() - 1.0, max[1].ceil() + 1.0);
+        let w = (max[0] + dx - left).ceil() as usize + 2;
+        let h = (top - min[1]).ceil() as usize + 2;
+        if w + 2 > ATLAS_SIZE || h + 2 > ATLAS_SIZE {
+            return Cell::default();
+        }
+        let mut acc = vec![0f32; w * h + 4];
+        for s in segs {
+            line(&mut acc, w, [s[0] + dx - left, top - s[1]], [s[2] + dx - left, top - s[3]]);
+        }
+        let Pen { x: u, y: v, .. } = self.reserve(w, h);
+        let mut sum = 0.0;
+        for y in 0..h {
+            for x in 0..w {
+                sum += acc[y * w + x];
+                self.atlas[(v + y) * ATLAS_SIZE + u + x] = (sum.abs().min(1.0) * 255.0) as u8;
+            }
+        }
+        let old = self.dirty.unwrap_or(DirtyRows { start: v, end: v + h });
+        self.dirty = Some(DirtyRows { start: old.start.min(v), end: old.end.max(v + h) });
+        Cell { u, v, w, h, left, top }
+    }
+
+    fn reserve(&mut self, w: usize, h: usize) -> Pen {
+        if self.pen.x + w + 1 > ATLAS_SIZE {
+            self.pen = Pen { x: 1, y: self.pen.y + self.pen.row_height + 1, row_height: 0 };
+        }
+        if self.pen.y + h + 1 > ATLAS_SIZE {
+            self.cells.clear();
+            self.atlas.fill(0);
+            self.mark_all_dirty();
+            self.atlas_epoch += 1;
+            self.pen = START;
+        }
+        let at = self.pen;
+        self.pen.x += w + 1;
+        self.pen.row_height = self.pen.row_height.max(h);
+        at
+    }
+}
+
+fn units_per_em(data: &[u8]) -> Option<f32> {
+    let u16_at = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
+    let base = if data.get(..4)? == b"ttcf" { u32_at(12)? } else { 0 };
+    let tables = u16_at(base + 4)? as usize;
+    let head = (0..tables).map(|i| base + 12 + i * 16).find(|at| data.get(*at..at + 4) == Some(b"head"))?;
+    u16_at(u32_at(head + 8)? + 18).map(f32::from)
+}
+
+/// Adds the signed area a segment covers to each pixel, so a running sum along a row gives coverage.
+fn line(acc: &mut [f32], w: usize, p0: [f32; 2], p1: [f32; 2]) {
+    if p0[1] == p1[1] {
+        return;
+    }
+    let (dir, p0, p1) = if p0[1] < p1[1] { (1.0, p0, p1) } else { (-1.0, p1, p0) };
+    let dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
+    let mut x = p0[0];
+    for y in p0[1] as usize..p1[1].ceil() as usize {
+        let row = y * w;
+        let dy = ((y + 1) as f32).min(p1[1]) - (y as f32).max(p0[1]);
+        let xn = x + dxdy * dy;
+        let d = dy * dir;
+        let (x0, x1) = if x < xn { (x, xn) } else { (xn, x) };
+        let (x0f, x1c) = (x0.floor(), x1.ceil());
+        let (i0, i1) = (x0f as usize, x1c as usize);
+        if i1 <= i0 + 1 {
+            let m = 0.5 * (x + xn) - x0f;
+            acc[row + i0] += d - d * m;
+            acc[row + i0 + 1] += d * m;
+        } else {
+            let s = 1.0 / (x1 - x0);
+            let f0 = x0 - x0f;
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0);
+            let f1 = x1 - x1c + 1.0;
+            let am = 0.5 * s * f1 * f1;
+            acc[row + i0] += d * a0;
+            if i1 == i0 + 2 {
+                acc[row + i0 + 1] += d * (1.0 - a0 - am);
+            } else {
+                let a1 = s * (1.5 - f0);
+                acc[row + i0 + 1] += d * (a1 - a0);
+                for i in i0 + 2..i1 - 1 {
+                    acc[row + i] += d * s;
+                }
+                let a2 = a1 + (i1 - i0 - 3) as f32 * s;
+                acc[row + i1 - 1] += d * (1.0 - a2 - am);
+            }
+            acc[row + i1] += d * am;
+        }
+        x = xn;
+    }
+}
+
+#[derive(Default)]
+struct Lines {
+    segs: Vec<[f32; 4]>,
+    at: [f32; 2],
+    start: [f32; 2],
+}
+impl PathSink for Lines {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.at = [x, y];
+        self.start = self.at;
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.segs.push([self.at[0], self.at[1], x, y]);
+        self.at = [x, y];
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let a = self.at;
+        for i in 1..=6 {
+            let t = i as f32 / 6.0;
+            let m = 1.0 - t;
+            self.line_to(m * m * a[0] + 2.0 * m * t * cx + t * t * x, m * m * a[1] + 2.0 * m * t * cy + t * t * y);
+        }
+    }
+    fn curve_to(&mut self, cx: f32, cy: f32, dx: f32, dy: f32, x: f32, y: f32) {
+        let a = self.at;
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            let m = 1.0 - t;
+            let k = [m * m * m, 3.0 * m * m * t, 3.0 * m * t * t, t * t * t];
+            self.line_to(k[0] * a[0] + k[1] * cx + k[2] * dx + k[3] * x, k[0] * a[1] + k[1] * cy + k[2] * dy + k[3] * y);
+        }
+    }
+    fn close(&mut self) {
+        let s = self.start;
+        if s != self.at {
+            self.line_to(s[0], s[1]);
+        }
+    }
+}

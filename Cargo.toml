@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kihyun1998/kui"
+publish = false
+
+[workspace.dependencies]
+kui = { path = "crates/kui" }
+kui_core = { path = "crates/kui_core" }
+kui_desktop = { path = "crates/kui_desktop" }
+kui_web = { path = "crates/kui_web" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

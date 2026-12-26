@@ -1,0 +1,11 @@
+[package]
+name = "kui_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+harfrust = "0.16"
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
