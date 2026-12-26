@@ -2,6 +2,7 @@
 
 mod edit;
 mod scene;
+mod scroll;
 mod spring;
 mod state;
 mod text;
@@ -11,7 +12,11 @@ mod view;
 
 pub use edit::{Boundary, Edit};
 pub use scene::{ATLAS_SIZE, Backend, Color, DirtyRows, Frame, Quad, Rect};
+pub use scroll::{ScrollState, ScrollStep};
 pub use state::{Cx, State, on_wake};
 pub use theme::{Paint, Radius, Theme, Token};
 pub use ui::{Cursor, Editing, NodeId, Role, Semantics, Ui};
-pub use view::{Align, Button, Children, Component, Element, Flex, Input, Text, View, button, column, component, input, keyed, row, text, themed};
+pub use view::{
+    Align, Button, Children, Component, Element, Flex, Input, Layer, List, Scroll, Text, View, button, column, component, input, keyed, layer, list, row, scroll, text,
+    themed,
+};

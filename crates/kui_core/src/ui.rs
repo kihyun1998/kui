@@ -3,11 +3,12 @@ use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 use crate::{
     edit::{Edit, Editor, floor_boundary},
     scene::{ATLAS_SIZE, Color, Frame, Rect, Scene},
+    scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
     spring::Spring,
     state::{self, Cell, Cx},
     text::{PHASES, Text},
     theme::Theme,
-    view::{self, Align, Axis, Element, Flex, Kind, Render, View},
+    view::{self, Align, Axis, Element, Flex, Kind, Placement, Render, View},
 };
 
 pub type NodeId = u64;
@@ -17,6 +18,12 @@ pub enum Role {
     Text,
     Button,
     Input,
+    /// An area that scrolls. What is inside names it as `container`.
+    Scroll,
+    /// A layer above the window. What is inside names it as `container`.
+    Layer,
+    /// A layer that blocks the rest of the window, whose `rect` is the whole window.
+    Modal,
 }
 
 /// One item for a screen reader, in reading order.
@@ -31,6 +38,12 @@ pub struct Semantics {
     /// What an input holds.
     pub value: String,
     pub placeholder: String,
+    /// The scrolling area or layer it is in.
+    pub container: Option<NodeId>,
+    /// Whether a modal layer keeps the pointer and the keyboard away from it.
+    pub inert: bool,
+    /// For [`Role::Scroll`] only.
+    pub scroll: ScrollState,
 }
 
 /// The mouse cursor for what is under the pointer.
@@ -54,7 +67,7 @@ pub struct Editing {
 
 impl Semantics {
     fn new(id: NodeId, role: Role, label: String, rect: Rect, font_size: f32) -> Self {
-        Self { id, role, label, rect, font_size, value: String::new(), placeholder: String::new() }
+        Self { id, role, label, rect, font_size, value: String::new(), placeholder: String::new(), container: None, inert: false, scroll: ScrollState::default() }
     }
 }
 
@@ -73,6 +86,9 @@ enum Content {
     Flex(Flex),
     Input { view: view::Input, editor: Editor, scroll: f32, native: bool },
     Themed(Rc<Theme>),
+    Scroll { view: view::Scroll, scroller: Scroller },
+    List { view: view::List, scroller: Scroller, first: usize, changed: bool },
+    Layer(view::Layer),
     Component { kind: std::any::TypeId, render: Render, cells: Vec<Cell> },
 }
 
@@ -83,6 +99,11 @@ const INPUT_HEIGHT: f32 = 44.0;
 const INPUT_PADDING: f32 = 14.0;
 const CARET_WIDTH: f32 = 2.0;
 const BLINK: f64 = 0.53;
+const SPARE_ROWS: usize = 2;
+const LAYER_GAP: f32 = 6.0;
+const WINDOW_MARGIN: f32 = 8.0;
+const CORNER_MARGIN: f32 = 20.0;
+const BACKDROP: f32 = 0.45;
 
 /// A running screen. A platform feeds it input, asks for frames and draws them.
 pub struct Ui {
@@ -103,6 +124,14 @@ pub struct Ui {
     caret_shown: bool,
     stale: bool,
     animating: bool,
+    pointer: Option<(f32, f32)>,
+    /// The scrollbar being dragged, and where in its thumb the pointer holds it.
+    dragged: Option<(NodeId, f32)>,
+    /// From the lowest to the highest, as of the last layout.
+    layers: Vec<NodeId>,
+    /// The open modal layers, each with what had the keyboard before it.
+    modals: Vec<(NodeId, Option<NodeId>)>,
+    focus_moved: bool,
 }
 
 thread_local! {
@@ -138,6 +167,11 @@ impl Ui {
             caret_shown: false,
             stale: true,
             animating: false,
+            pointer: None,
+            dragged: None,
+            layers: Vec::new(),
+            modals: Vec::new(),
+            focus_moved: false,
         };
         ui.root = ui.mount(root.into_element(), None);
         ui
@@ -175,7 +209,12 @@ impl Ui {
         self.run_changed();
         let root = self.root;
         self.measure(root, self.width, self.height);
+        self.layers.clear();
         self.place(root, 0.0, 0.0);
+        self.follow_modals();
+        if let (Some((x, y)), None) = (self.pointer, self.dragged) {
+            self.hovered = self.target_at(x, y);
+        }
         let dt = self.last_time.map_or(0.0, |last| (now - last).clamp(0.0, 0.05) as f32);
         self.animate(dt);
         self.last_time = self.animating.then_some(now);
@@ -183,8 +222,11 @@ impl Ui {
         let theme = self.window_theme();
         for _attempt in 0..2 {
             let epoch = self.text.atlas_epoch;
-            self.scene.quads.clear();
+            self.scene.clear();
             self.paint(root, &theme);
+            for id in self.layers.clone() {
+                self.paint_layer(id);
+            }
             if epoch == self.text.atlas_epoch {
                 break;
             }
@@ -273,6 +315,15 @@ impl Ui {
                 (Content::Input { view, editor, scroll: 0.0, native: false }, Vec::new(), false)
             }
             Kind::Themed(theme, child) => (Content::Themed(theme), vec![*child], false),
+            Kind::Scroll(mut view) => {
+                let child = view.child.take().into_iter().map(|c| *c).collect();
+                (Content::Scroll { view, scroller: Scroller::default() }, child, false)
+            }
+            Kind::List(view) => (Content::List { view, scroller: Scroller::default(), first: 0, changed: false }, Vec::new(), false),
+            Kind::Layer(mut view) => {
+                let child = view.child.take().into_iter().map(|c| *c).collect();
+                (Content::Layer(view), child, false)
+            }
             Kind::Component(kind, render) => (Content::Component { kind, render, cells: Vec::new() }, Vec::new(), true),
         };
         let node = Node {
@@ -304,6 +355,8 @@ impl Ui {
                 *slot = None;
             }
         }
+        self.layers.retain(|l| *l != id);
+        self.dragged = self.dragged.filter(|(d, _)| *d != id);
         if let Content::Component { cells, .. } = node.content {
             state::clear_dirty(id);
             state::release(cells);
@@ -315,6 +368,8 @@ impl Ui {
         node.key == element.key
             && match (&node.content, &element.kind) {
                 (Content::Text { .. }, Kind::Text(_)) | (Content::Input { .. }, Kind::Input(_)) | (Content::Themed(_), Kind::Themed(..)) => true,
+                (Content::Scroll { .. }, Kind::Scroll(_)) | (Content::List { .. }, Kind::List(_)) => true,
+                (Content::Layer(old), Kind::Layer(new)) => old.modal == new.modal,
                 (Content::Flex(old), Kind::Flex(new)) => old.press.is_some() == new.press.is_some(),
                 (Content::Component { kind: old, .. }, Kind::Component(new, _)) => old == new,
                 _ => false,
@@ -363,6 +418,17 @@ impl Ui {
                 *theme = new;
                 self.reconcile(id, vec![*child]);
             }
+            (Content::Scroll { view, .. }, Kind::Scroll(mut new)) => {
+                let child = new.child.take().into_iter().map(|c| *c).collect();
+                *view = new;
+                self.reconcile(id, child);
+            }
+            (Content::List { view, changed, .. }, Kind::List(new)) => (*view, *changed) = (new, true),
+            (Content::Layer(layer), Kind::Layer(mut new)) => {
+                let child = new.child.take().into_iter().map(|c| *c).collect();
+                *layer = new;
+                self.reconcile(id, child);
+            }
             (Content::Component { render, .. }, Kind::Component(_, new)) => {
                 *render = new;
                 state::clear_dirty(id);
@@ -370,6 +436,62 @@ impl Ui {
             }
             _ => unreachable!("`matches` compared the kinds"),
         }
+    }
+
+    /// Whether a view takes no space where it is written.
+    fn floats(&self, id: NodeId) -> bool {
+        let node = &self.nodes[&id];
+        match node.content {
+            Content::Layer(_) => true,
+            Content::Component { .. } | Content::Themed(_) => !node.children.is_empty() && node.children.iter().all(|c| self.floats(*c)),
+            _ => false,
+        }
+    }
+
+    /// Whether a view takes whatever space its siblings leave.
+    fn takes_the_rest(&self, id: NodeId) -> bool {
+        let node = &self.nodes[&id];
+        match &node.content {
+            Content::Flex(flex) => flex.fill,
+            Content::Scroll { view, .. } => view.height.is_none(),
+            Content::List { view, .. } => view.height.is_none(),
+            Content::Component { .. } | Content::Themed(_) => node.children.iter().any(|c| self.takes_the_rest(*c)),
+            _ => false,
+        }
+    }
+
+    /// Builds the rows in view and drops the others.
+    fn measure_list(&mut self, id: NodeId, max_w: f32, max_h: f32) -> (f32, f32) {
+        let most = if max_h.is_finite() { max_h } else { self.height };
+        let children = self.nodes[&id].children.clone();
+        let Some(Node { content: Content::List { view, scroller, first, changed }, .. }) = self.nodes.get_mut(&id) else { return (0.0, 0.0) };
+        let (step, total) = (f64::from(view.row_height), f64::from(view.row_height) * view.count as f64);
+        let height = view.height.unwrap_or(most).min(most).min(total as f32);
+        scroller.fit(height, total);
+        let top = (scroller.state.offset / step) as usize;
+        let rows = top.saturating_sub(SPARE_ROWS)..(top + (f64::from(height) / step).ceil() as usize + 1 + SPARE_ROWS).min(view.count);
+        let (old, row, row_height) = (*first..*first + children.len(), view.row.clone(), view.row_height);
+        let changed = mem::take(changed);
+        *first = rows.start;
+        if changed || rows != old {
+            let mut next = Vec::with_capacity(rows.len());
+            for i in rows.clone() {
+                next.push(if old.contains(&i) { children[i - old.start] } else { self.mount(row(i), Some(id)) });
+            }
+            for (i, child) in old.zip(children) {
+                if !rows.contains(&i) {
+                    self.unmount(child);
+                }
+            }
+            self.nodes.get_mut(&id).expect("mounted").children = next;
+            if changed {
+                self.reconcile(id, rows.map(|i| row(i)).collect());
+            }
+        }
+        for child in self.nodes[&id].children.clone() {
+            self.measure(child, max_w, row_height);
+        }
+        (max_w, height)
     }
 
     fn measure(&mut self, id: NodeId, max_w: f32, max_h: f32) -> (f32, f32) {
@@ -396,21 +518,46 @@ impl Ui {
             Content::Component { .. } | Content::Themed(_) => {
                 children.iter().map(|c| self.measure(*c, max_w, max_h)).fold((0f32, 0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)))
             }
+            Content::Scroll { view, .. } => {
+                let most = if max_h.is_finite() { max_h } else { self.height };
+                let most = view.height.unwrap_or(most).min(most);
+                let (w, h) = children.first().map_or((0.0, 0.0), |c| self.measure(*c, max_w, f32::INFINITY));
+                if let Some(Node { content: Content::Scroll { scroller, .. }, .. }) = self.nodes.get_mut(&id) {
+                    scroller.fit(h.min(most), f64::from(h));
+                }
+                (w, h.min(most))
+            }
+            Content::List { .. } => self.measure_list(id, max_w, max_h),
+            Content::Layer(_) => {
+                let room = (self.width - 2.0 * WINDOW_MARGIN, self.height - 2.0 * WINDOW_MARGIN);
+                children.iter().for_each(|c| {
+                    self.measure(*c, room.0.max(0.0), room.1.max(0.0));
+                });
+                (0.0, 0.0)
+            }
             Content::Flex(flex) => {
                 let (axis, gap, [px, py], fill) = (flex.axis, flex.gap, flex.padding, flex.fill);
                 let (inner_w, inner_h) = ((max_w - 2.0 * px).max(0.0), (max_h - 2.0 * py).max(0.0));
-                let (mut main, mut cross) = (gap * children.len().saturating_sub(1) as f32, 0f32);
-                for child in &children {
+                let (floating, flow): (Vec<NodeId>, Vec<NodeId>) = children.iter().copied().partition(|c| self.floats(*c));
+                floating.into_iter().for_each(|c| {
+                    self.measure(c, inner_w, inner_h);
+                });
+                let (last, first): (Vec<NodeId>, Vec<NodeId>) = flow.iter().copied().partition(|c| self.takes_the_rest(*c));
+                let (mut main, mut cross) = (gap * flow.len().saturating_sub(1) as f32, 0f32);
+                let shares = std::iter::repeat_n(1, first.len()).chain((1..=last.len()).rev());
+                for (child, share) in first.iter().chain(&last).zip(shares) {
+                    let room = |all: f32| (all - main).max(0.0) / share as f32;
                     let (w, h) = match axis {
-                        Axis::Row => self.measure(*child, (inner_w - main).max(0.0), inner_h),
-                        Axis::Column => self.measure(*child, inner_w, (inner_h - main).max(0.0)),
+                        Axis::Row => self.measure(*child, room(inner_w), inner_h),
+                        Axis::Column => self.measure(*child, inner_w, room(inner_h)),
                     };
                     let (m, c) = if axis == Axis::Row { (w, h) } else { (h, w) };
                     main += m;
                     cross = cross.max(c);
                 }
                 let (w, h) = if axis == Axis::Row { (main, cross) } else { (cross, main) };
-                if fill { (max_w, max_h) } else { (w + 2.0 * px, h + 2.0 * py) }
+                let own = (w + 2.0 * px, h + 2.0 * py);
+                if fill { (max_w, if max_h.is_finite() { max_h } else { own.1 }) } else { own }
             }
         };
         let rect = &mut self.nodes.get_mut(&id).expect("mounted").rect;
@@ -422,12 +569,29 @@ impl Ui {
         let node = self.nodes.get_mut(&id).expect("mounted");
         (node.rect.x, node.rect.y) = (x, y);
         let (rect, children) = (node.rect, node.children.clone());
-        let Content::Flex(flex) = &node.content else {
-            children.into_iter().for_each(|c| self.place(c, x, y));
-            return;
+        let flex = match &node.content {
+            Content::Flex(flex) => flex,
+            Content::Scroll { scroller, .. } => {
+                let up = scroller.snapped(self.scale) as f32;
+                children.into_iter().for_each(|c| self.place(c, x, y - up));
+                return;
+            }
+            Content::List { view, scroller, first, .. } => {
+                let (up, first, step) = (scroller.snapped(self.scale), *first, f64::from(view.row_height));
+                for (i, child) in children.into_iter().enumerate() {
+                    self.place(child, x, y + ((first + i) as f64 * step - up) as f32);
+                }
+                return;
+            }
+            Content::Layer(_) => return self.place_layer(id),
+            _ => {
+                children.into_iter().for_each(|c| self.place(c, x, y));
+                return;
+            }
         };
         let (axis, gap, main, cross, [px, py]) = (flex.axis, flex.gap, flex.main, flex.cross, flex.padding);
         let inner = rect.inset(px, py);
+        let (floating, children): (Vec<_>, Vec<_>) = children.into_iter().partition(|c| self.floats(*c));
         let offset = |align: Align, space: f32| match align {
             Align::Start => 0.0,
             Align::Center => space / 2.0,
@@ -443,6 +607,72 @@ impl Ui {
             }
             at += gap + if axis == Axis::Row { w } else { h };
         }
+        floating.into_iter().for_each(|c| self.place(c, x, y));
+    }
+
+    /// The nearest container around a layer that is more than a component.
+    fn anchor(&self, id: NodeId) -> Rect {
+        let mut parent = self.nodes[&id].parent;
+        while let Some(node) = parent.map(|p| &self.nodes[&p]) {
+            if !matches!(node.content, Content::Component { .. } | Content::Themed(_)) || node.parent.is_none() {
+                return node.rect;
+            }
+            parent = node.parent;
+        }
+        Rect { w: self.width, h: self.height, ..Rect::default() }
+    }
+
+    fn place_layer(&mut self, id: NodeId) {
+        let anchor = self.anchor(id);
+        let node = &self.nodes[&id];
+        let (Content::Layer(layer), Some(child)) = (&node.content, node.children.first().copied()) else { return };
+        let Rect { w, h, .. } = self.nodes[&child].rect;
+        let (over, under) = (anchor.y - LAYER_GAP - h, anchor.y + anchor.h + LAYER_GAP);
+        let fits_over = over >= WINDOW_MARGIN;
+        let fits_under = under + h <= self.height - WINDOW_MARGIN;
+        let (x, y) = match layer.placement {
+            Placement::Center => ((self.width - w) / 2.0, (self.height - h) / 2.0),
+            Placement::Below => (anchor.x, if fits_under || !fits_over { under } else { over }),
+            Placement::Above => (anchor.x, if fits_over || !fits_under { over } else { under }),
+            Placement::Corner => (self.width - w - CORNER_MARGIN, self.height - h - CORNER_MARGIN),
+        };
+        let keep = |at: f32, size: f32, all: f32| at.min(all - WINDOW_MARGIN - size).max(WINDOW_MARGIN);
+        let (x, y) = (keep(x, w, self.width), keep(y, h, self.height));
+        self.nodes.get_mut(&id).expect("mounted").rect = Rect { x, y, w, h };
+        self.layers.push(id);
+        self.place(child, x, y);
+    }
+
+    fn is_modal(&self, id: NodeId) -> bool {
+        matches!(self.nodes.get(&id), Some(Node { content: Content::Layer(view::Layer { modal: true, .. }), .. }))
+    }
+
+    /// Moves the keyboard into a modal layer that opened, and back when it closed.
+    fn follow_modals(&mut self) {
+        let mut back = None;
+        while let Some((_, before)) = self.modals.pop_if(|(id, _)| !self.layers.contains(id)) {
+            back = Some(before);
+        }
+        if let Some(before) = back {
+            self.move_focus_to(before);
+        }
+        for id in self.layers.clone() {
+            if self.is_modal(id) && !self.modals.iter().any(|(m, _)| *m == id) {
+                self.modals.push((id, self.focused));
+                let first = self.stops().first().copied();
+                self.move_focus_to(first);
+            }
+        }
+    }
+
+    fn move_focus_to(&mut self, id: Option<NodeId>) {
+        self.set_focus(id, self.focus_ring);
+        self.focus_moved = true;
+    }
+
+    /// Where kui moved the keyboard by itself since the last call, for a platform with its own focus.
+    pub fn take_focus_move(&mut self) -> Option<Option<NodeId>> {
+        mem::take(&mut self.focus_moved).then_some(self.focused)
     }
 
     fn animate(&mut self, dt: f32) {
@@ -451,8 +681,12 @@ impl Ui {
             node.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
             let pressed = match node.content {
                 Content::Input { .. } => self.focused == Some(*id),
+                Content::Layer(_) => true,
                 _ => self.pressed == Some(*id) && self.hovered == Some(*id),
             };
+            if let Content::Scroll { scroller, .. } | Content::List { scroller, .. } = &mut node.content {
+                self.animating |= scroller.animate(dt);
+            }
             node.press.target = f32::from(u8::from(pressed));
             self.animating |= node.hover.step(dt);
             self.animating |= node.press.step(dt);
@@ -463,13 +697,20 @@ impl Ui {
         let node = &self.nodes[&id];
         let (rect, hover, press) = (node.rect, node.hover.value, node.press.value);
         let mut inner = theme.clone();
+        let mut clip = None;
         match &node.content {
             Content::Component { .. } => {}
+            Content::Layer(_) => return,
+            Content::Scroll { .. } | Content::List { .. } => clip = Some(self.scene.narrow(snap(rect, self.scale))),
             Content::Themed(own) => inner = own.clone(),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
                 let ink = view.color.color(theme);
                 for (i, line) in lines.iter().enumerate() {
+                    let top = rect.y + step * i as f32;
+                    if !self.scene.shows(top - step, top + 2.0 * step) {
+                        continue;
+                    }
                     paint_line(&mut self.text, &mut self.scene, self.scale, line, view.size, ink, rect.x, rect.y + step * (i as f32 + 0.5));
                 }
             }
@@ -496,6 +737,170 @@ impl Ui {
         for child in self.nodes[&id].children.clone() {
             self.paint(child, &inner);
         }
+        let Some(clip) = clip else { return };
+        if let Some(thumb) = self.scroller(id).and_then(|s| s.thumb(rect)) {
+            let held = self.dragged.is_some_and(|(d, _)| d == id) || self.pointer.is_some_and(|(x, y)| bar_strip(rect).contains(x, y));
+            self.scene.rect(snap(thumb, self.scale), thumb.w / 2.0, theme.muted.alpha(if held { 0.7 } else { 0.4 }));
+        }
+        self.scene.clip = clip;
+    }
+
+    fn paint_layer(&mut self, id: NodeId) {
+        let mut theme = None;
+        let mut above = self.nodes[&id].parent;
+        while let (None, Some(node)) = (&theme, above.map(|p| &self.nodes[&p])) {
+            if let Content::Themed(own) = &node.content {
+                theme = Some(own.clone());
+            }
+            above = node.parent;
+        }
+        let theme = theme.unwrap_or_default();
+        self.scene.begin_layer(self.nodes[&id].press.value.clamp(0.0, 1.0));
+        if self.is_modal(id) {
+            self.scene.rect(self.window(), 0.0, theme.shadow.alpha(BACKDROP));
+        }
+        for child in self.nodes[&id].children.clone() {
+            self.paint(child, &theme);
+        }
+        self.scene.begin_layer(1.0);
+    }
+
+    fn window(&self) -> Rect {
+        Rect { x: 0.0, y: 0.0, w: self.width, h: self.height }
+    }
+
+    fn scroller(&self, id: NodeId) -> Option<&Scroller> {
+        match &self.nodes.get(&id)?.content {
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => Some(scroller),
+            _ => None,
+        }
+    }
+
+    fn scroller_mut(&mut self, id: NodeId) -> Option<&mut Scroller> {
+        match &mut self.nodes.get_mut(&id)?.content {
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => Some(scroller),
+            _ => None,
+        }
+    }
+
+    /// Scrolling areas under a point that are not blocked, from the innermost out.
+    fn scrollers_at(&self, x: f32, y: f32) -> Vec<NodeId> {
+        fn find(ui: &Ui, id: NodeId, x: f32, y: f32, out: &mut Vec<NodeId>) {
+            let node = &ui.nodes[&id];
+            let own = ui.scroller(id).is_some();
+            if matches!(node.content, Content::Layer(_)) || own && !node.rect.contains(x, y) {
+                return;
+            }
+            node.children.iter().for_each(|c| find(ui, *c, x, y, out));
+            if own {
+                out.push(id);
+            }
+        }
+        let mut out = Vec::new();
+        match self.surface_at(x, y) {
+            Some(root) if root == self.root => find(self, root, x, y, &mut out),
+            Some(layer) => self.nodes[&layer].children.iter().for_each(|c| find(self, *c, x, y, &mut out)),
+            None => {}
+        }
+        out
+    }
+
+    /// Scrolls what is under the pointer. `smooth` is for a wheel that moves in steps.
+    pub fn scroll_by(&mut self, x: f32, y: f32, delta: f32, smooth: bool) {
+        for id in self.scrollers_at(x, y) {
+            if self.scroller_mut(id).is_some_and(|s| s.by(f64::from(delta), smooth)) {
+                self.stale = true;
+                return;
+            }
+        }
+    }
+
+    /// Scrolls the area around the focused view, or else the one under the pointer.
+    pub fn scroll_step(&mut self, step: ScrollStep) {
+        let around = self.focused.into_iter().flat_map(|id| self.scrollers_around(id));
+        let under = self.pointer.into_iter().flat_map(|(x, y)| self.scrollers_at(x, y));
+        for id in around.chain(under).collect::<Vec<_>>() {
+            if self.scroller_mut(id).is_some_and(|s| s.step(step)) {
+                self.stale = true;
+                return;
+            }
+        }
+    }
+
+    fn scrollers_around(&self, id: NodeId) -> Vec<NodeId> {
+        std::iter::successors(self.nodes[&id].parent, |p| self.nodes[p].parent).filter(|p| self.scroller(*p).is_some()).collect()
+    }
+
+    /// Takes the position of an area that the platform scrolls by itself.
+    pub fn set_scroll(&mut self, id: NodeId, offset: f64) {
+        if let Some(scroller) = self.scroller_mut(id) {
+            scroller.follow(offset);
+            self.stale = true;
+        }
+    }
+
+    /// The areas kui scrolled by itself since the last call, for a platform that also scrolls them.
+    pub fn take_scroll_moves(&mut self) -> Vec<(NodeId, f64)> {
+        let moved = |(id, node): (&NodeId, &mut Node)| match &mut node.content {
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => mem::take(&mut scroller.moved).then_some((*id, scroller.state.offset)),
+            _ => None,
+        };
+        self.nodes.iter_mut().filter_map(moved).collect()
+    }
+
+    /// Takes hold of a scrollbar under the pointer. Moving the pointer then drags it until it is released.
+    pub fn grab_scrollbar(&mut self, x: f32, y: f32) -> bool {
+        let found = self.scrollers_at(x, y).into_iter().find(|id| bar_strip(self.nodes[id].rect).contains(x, y));
+        let Some((id, thumb)) = found.and_then(|id| Some((id, self.scroller(id)?.thumb(self.nodes[&id].rect)?))) else { return false };
+        let inside = y >= thumb.y && y < thumb.y + thumb.h;
+        self.dragged = Some((id, if inside { y - thumb.y } else { thumb.h / 2.0 }));
+        self.pointer_moved(x, y);
+        true
+    }
+
+    fn reveal(&mut self, id: NodeId) {
+        let target = self.nodes[&id].rect;
+        for area in self.scrollers_around(id) {
+            let y = self.nodes[&area].rect.y;
+            if let Some(scroller) = self.scroller_mut(area) {
+                let top = f64::from(target.y - y) + scroller.state.offset;
+                scroller.reveal(top, top + f64::from(target.h));
+            }
+        }
+        self.stale = true;
+    }
+
+    /// Runs the dismiss action of the highest layer that has one. Returns `false` when there is none.
+    pub fn dismiss(&mut self) -> bool {
+        for id in self.layers.iter().rev() {
+            let Content::Layer(layer) = &self.nodes[id].content else { continue };
+            if let Some(action) = layer.on_dismiss.clone() {
+                action();
+                return true;
+            }
+            if layer.modal {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Dismisses the highest layer that can be, if the press is outside it. Returns whether the press is used up.
+    pub fn dismiss_at(&mut self, x: f32, y: f32) -> bool {
+        for id in self.layers.iter().rev() {
+            let node = &self.nodes[id];
+            let Content::Layer(layer) = &node.content else { continue };
+            if node.rect.contains(x, y) {
+                return false;
+            }
+            if layer.on_dismiss.is_some() {
+                return self.dismiss();
+            }
+            if layer.modal {
+                return true;
+            }
+        }
+        false
     }
 
     fn paint_input(&mut self, id: NodeId, theme: &Theme) {
@@ -512,7 +917,7 @@ impl Ui {
 
         let area = body.inset(INPUT_PADDING, 0.0);
         let (x, middle) = (area.x - scroll, body.y + body.h / 2.0);
-        self.scene.clip = Some(Rect { w: area.w + CARET_WIDTH, ..area });
+        let clip = self.scene.narrow(Rect { w: area.w + CARET_WIDTH, ..area });
         let run = self.text.run(&editor.text, INPUT_FONT);
         let span = |r: &Range<usize>| (x + run.x_at(r.start), run.x_at(r.end) - run.x_at(r.start));
         let selection = editor.selection();
@@ -530,25 +935,59 @@ impl Ui {
         if focused && self.caret_shown && selection.is_empty() {
             self.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 11.0, w: CARET_WIDTH, h: 22.0 }, 0.0, theme.accent);
         }
-        self.scene.clip = None;
+        self.scene.clip = clip;
+    }
+
+    /// The layer that takes the pointer at a point, or the root. `None` where a modal layer blocks it.
+    fn surface_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        for id in self.layers.iter().rev() {
+            if self.nodes[id].rect.contains(x, y) {
+                return Some(*id);
+            }
+            if self.is_modal(*id) {
+                return None;
+            }
+        }
+        Some(self.root)
     }
 
     fn target_at(&self, x: f32, y: f32) -> Option<NodeId> {
         fn find(ui: &Ui, id: NodeId, x: f32, y: f32) -> Option<NodeId> {
             let node = &ui.nodes[&id];
+            let hidden = match node.content {
+                Content::Layer(_) => true,
+                Content::Scroll { .. } | Content::List { .. } => !node.rect.contains(x, y),
+                _ => false,
+            };
+            if hidden {
+                return None;
+            }
             node.children.iter().rev().find_map(|c| find(ui, *c, x, y)).or_else(|| (is_focusable(node) && node.rect.contains(x, y)).then_some(id))
         }
-        find(self, self.root, x, y)
+        match self.surface_at(x, y)? {
+            root if root == self.root => find(self, root, x, y),
+            layer => self.nodes[&layer].children.iter().find_map(|c| find(self, *c, x, y)),
+        }
     }
 
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
+        self.pointer = Some((x, y));
+        if let Some((id, held)) = self.dragged {
+            let area = self.nodes[&id].rect;
+            if let Some(scroller) = self.scroller_mut(id) {
+                scroller.drag_thumb_to(area, y - held);
+            }
+            self.stale = true;
+            return;
+        }
         let hovered = self.target_at(x, y);
         self.stale |= hovered != self.hovered;
         self.hovered = hovered;
     }
 
     pub fn pointer_left(&mut self) {
-        self.stale |= self.hovered.is_some() || self.pressed.is_some();
+        self.stale |= self.hovered.is_some() || self.pressed.is_some() || self.dragged.is_some();
+        (self.pointer, self.dragged) = (None, None);
         (self.hovered, self.pressed) = (None, None);
     }
 
@@ -560,6 +999,7 @@ impl Ui {
 
     /// Returns the button that was clicked. The platform decides whether to [`activate`](Self::activate) it.
     pub fn pointer_released(&mut self, x: f32, y: f32) -> Option<NodeId> {
+        self.stale |= self.dragged.take().is_some();
         self.pointer_moved(x, y);
         let pressed = self.pressed.take()?;
         self.stale = true;
@@ -713,7 +1153,7 @@ impl Ui {
 
     /// Moves focus to the next button or input in reading order, or the previous one, wrapping at the end.
     pub fn move_focus(&mut self, backwards: bool) {
-        let stops: Vec<_> = self.semantics().into_iter().filter(|s| s.role != Role::Text).map(|s| s.id).collect();
+        let stops = self.stops();
         let at = stops.iter().position(|id| Some(*id) == self.focused);
         let next = match (at, backwards) {
             (Some(i), false) => i + 1,
@@ -724,31 +1164,55 @@ impl Ui {
         let target = stops.get(next % stops.len().max(1)).copied();
         self.set_focus(target, true);
         self.edit(Edit::SelectAll);
+        if let Some(id) = target {
+            self.reveal(id);
+        }
+    }
+
+    fn stops(&self) -> Vec<NodeId> {
+        self.semantics().into_iter().filter(|s| !s.inert && matches!(s.role, Role::Button | Role::Input)).map(|s| s.id).collect()
     }
 
     /// Lists what is on screen for assistive technology, as of the last frame.
     pub fn semantics(&self) -> Vec<Semantics> {
         let mut out = Vec::new();
-        self.describe(self.root, &mut out);
+        self.describe(self.root, None, &mut out);
+        for id in &self.layers {
+            let node = &self.nodes[id];
+            let Content::Layer(layer) = &node.content else { continue };
+            let (role, rect) = if layer.modal { (Role::Modal, self.window()) } else { (Role::Layer, node.rect) };
+            if layer.modal {
+                out.iter_mut().for_each(|s: &mut Semantics| s.inert = true);
+            }
+            out.push(Semantics::new(*id, role, layer.label.clone(), rect, 0.0));
+            node.children.iter().for_each(|c| self.describe(*c, Some(*id), &mut out));
+        }
         out
     }
 
-    fn describe(&self, id: NodeId, out: &mut Vec<Semantics>) {
+    fn describe(&self, id: NodeId, mut container: Option<NodeId>, out: &mut Vec<Semantics>) {
         let node = &self.nodes[&id];
         if is_button(node) {
-            out.push(Semantics::new(id, Role::Button, self.label(id), node.rect, 0.0));
+            out.push(Semantics { container, ..Semantics::new(id, Role::Button, self.label(id), node.rect, 0.0) });
             return;
         }
         match &node.content {
-            Content::Text { view, .. } => out.push(Semantics::new(id, Role::Text, view.content.clone(), node.rect, view.size)),
+            Content::Text { view, .. } => out.push(Semantics { container, ..Semantics::new(id, Role::Text, view.content.clone(), node.rect, view.size) }),
             Content::Input { view, editor, .. } => out.push(Semantics {
                 value: editor.text.clone(),
                 placeholder: view.placeholder.clone(),
+                container,
                 ..Semantics::new(id, Role::Input, view.label.clone(), node.rect, INPUT_FONT)
             }),
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => {
+                let scroll = ScrollState { offset: scroller.snapped(self.scale), ..scroller.state };
+                out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect, 0.0) });
+                container = Some(id);
+            }
+            Content::Layer(_) => return,
             _ => {}
         }
-        node.children.iter().for_each(|c| self.describe(*c, out));
+        node.children.iter().for_each(|c| self.describe(*c, container, out));
     }
 
     fn label(&self, id: NodeId) -> String {

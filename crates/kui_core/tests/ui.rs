@@ -1,7 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use kui_core::{
-    Align, Boundary, Color, Cx, Edit, Editing, Role, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, on_wake, row, text, themed,
+    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, layer, list, on_wake, row,
+    scroll, text, themed,
 };
 
 fn font() -> Vec<Vec<u8>> {
@@ -350,4 +351,172 @@ fn a_theme_reaches_the_window_and_everything_inside_it() {
     assert_eq!(frame.background, odd.background);
     let boxes: Vec<_> = frame.quads.iter().filter(|q| q.params[2] == 0.0).map(|q| q.color).collect();
     assert_eq!(boxes, [odd.accent.0, Theme::light().accent.0]);
+}
+
+fn rows(ui: &Ui) -> Vec<String> {
+    ui.semantics().into_iter().filter(|s| s.role == Role::Text).map(|s| s.label).collect()
+}
+
+#[test]
+fn a_long_list_builds_only_the_rows_in_view() {
+    let built = Rc::new(Cell::new(0));
+    let b = built.clone();
+    let mut ui = screen(list(10_000, 50.0, move |i| {
+        b.set(b.get() + 1);
+        text(format!("row {i}"))
+    }));
+    assert_eq!(built.get(), 9, "300 pixels of 50 each, one half seen and two spare");
+    ui.scroll_by(10.0, 10.0, 50.0, false);
+    ui.frame(0.0);
+    assert_eq!(built.get(), 10, "scrolling by a row builds one row");
+    ui.scroll_step(ScrollStep::End);
+    ui.pointer_moved(10.0, 10.0);
+    ui.scroll_step(ScrollStep::End);
+    for i in 0..200 {
+        ui.frame(f64::from(i) / 60.0);
+    }
+    assert_eq!(rows(&ui).last().unwrap(), "row 9999");
+    let last = ui.semantics().into_iter().next_back().unwrap().rect;
+    assert!((last.y - 250.0).abs() < 0.01, "the last row ends at the bottom: {last:?}");
+    assert!(rows(&ui).len() < 12);
+}
+
+#[test]
+fn a_list_shows_new_data_and_shrinks() {
+    let mut ui = screen(component(|cx: &mut Cx| {
+        let n = cx.state(|| 100);
+        column((button("cut").on_click(move || n.set(3)), list(n.get(), 50.0, move |i| text(format!("{i} of {}", n.get())))))
+    }));
+    ui.scroll_by(10.0, 200.0, 4000.0, false);
+    click(&mut ui, "cut");
+    assert_eq!(rows(&ui), ["0 of 3", "1 of 3", "2 of 3"]);
+}
+
+#[test]
+fn a_footer_keeps_its_space_below_a_list() {
+    let ui = screen(column((text("head"), list(1000, 40.0, |i| text(i.to_string())), text("foot"))));
+    let foot = find(&ui, "foot").rect;
+    assert!((foot.y + foot.h - 300.0).abs() < 0.01, "{foot:?}");
+}
+
+#[test]
+fn what_is_scrolled_away_cannot_be_clicked_or_drawn() {
+    let mut ui = screen(column((scroll(column((0..20).map(|i| button(format!("b{i}"))).collect::<Vec<_>>())).height(100.0), text("under"))));
+    let hidden = find(&ui, "b5").rect;
+    ui.pointer_pressed(hidden.x + 5.0, hidden.y + 5.0);
+    assert_eq!(ui.pointer_released(hidden.x + 5.0, hidden.y + 5.0), None);
+    let frame = ui.frame(0.0);
+    assert!(frame.quads.iter().filter(|q| q.clip[3] == 100.0).all(|q| q.rect[1] < 120.0));
+    ui.scroll_by(5.0, 50.0, 200.0, false);
+    ui.frame(0.0);
+    assert!(find(&ui, "b5").rect.y < 100.0);
+}
+
+#[test]
+fn an_inner_area_passes_the_wheel_on_at_its_end() {
+    let inner = scroll(column(vec!["x"; 10])).height(100.0);
+    let mut ui = screen(scroll(column((inner, column(vec!["y"; 40])))));
+    let offsets = |ui: &Ui| ui.semantics().iter().filter(|s| s.role == Role::Scroll).map(|s| s.scroll.offset).collect::<Vec<_>>();
+    ui.scroll_by(5.0, 50.0, 1000.0, false);
+    ui.frame(0.0);
+    assert_eq!(offsets(&ui), [0.0, 140.0]);
+    ui.scroll_by(5.0, 50.0, 30.0, false);
+    ui.frame(0.0);
+    assert_eq!(offsets(&ui), [30.0, 140.0]);
+}
+
+#[test]
+fn dragging_the_scrollbar_reaches_the_end() {
+    let mut ui = screen(list(1000, 50.0, |i| text(i.to_string())));
+    assert!(ui.grab_scrollbar(395.0, 5.0));
+    ui.pointer_moved(200.0, 400.0);
+    ui.pointer_released(200.0, 400.0);
+    ui.frame(0.0);
+    assert_eq!(rows(&ui).last().unwrap(), "999");
+    assert_eq!(ui.take_scroll_moves().len(), 1);
+    assert_eq!(ui.take_scroll_moves().len(), 0);
+}
+
+#[test]
+fn tab_brings_a_hidden_button_into_view() {
+    let mut ui = screen(list(100, 50.0, |i| button(format!("b{i}"))));
+    for i in 0..20 {
+        ui.move_focus(false);
+        for f in 0..60 {
+            ui.frame(f64::from(i) * 2.0 + f64::from(f) / 60.0);
+        }
+    }
+    let r = find(&ui, "b19").rect;
+    assert!(ui.focused() == Some(find(&ui, "b19").id) && r.y >= 0.0 && r.y + r.h <= 300.0, "{r:?}");
+}
+
+fn with_dialog(cx: &mut Cx) -> impl View {
+    let open = cx.state(|| false);
+    let hits = cx.state(|| 0);
+    column((
+        button("open").on_click(move || open.set(true)),
+        button(format!("behind {}", hits.get())).on_click(move || hits.update(|h| *h += 1)),
+        open.get().then(|| layer("ask", column((button("yes"), button("no")))).modal().on_dismiss(move || open.set(false))),
+    ))
+    .gap(10.0)
+}
+
+fn open_dialog() -> Ui {
+    let mut ui = screen(component(with_dialog));
+    ui.move_focus(false);
+    click(&mut ui, "open");
+    ui
+}
+
+#[test]
+fn a_modal_layer_keeps_the_keyboard_and_gives_it_back() {
+    let mut ui = open_dialog();
+    let (yes, no, open) = (find(&ui, "yes").id, find(&ui, "no").id, find(&ui, "open"));
+    assert!(open.inert);
+    assert_eq!((ui.focused(), ui.take_focus_move()), (Some(yes), Some(Some(yes))));
+    ui.move_focus(false);
+    assert_eq!(ui.focused(), Some(no));
+    ui.move_focus(false);
+    assert_eq!(ui.focused(), Some(yes), "Tab stays inside");
+    assert!(ui.dismiss());
+    ui.frame(0.0);
+    assert_eq!(ui.focused(), Some(open.id));
+    assert!(!ui.dismiss());
+}
+
+#[test]
+fn a_press_outside_a_modal_layer_only_closes_it() {
+    let mut ui = open_dialog();
+    let behind = find(&ui, "behind 0").rect;
+    let (x, y) = (behind.x + 5.0, behind.y + 5.0);
+    ui.pointer_moved(x, y);
+    assert_eq!(ui.cursor(), Cursor::Default);
+    assert!(ui.dismiss_at(x, y));
+    ui.frame(0.0);
+    assert!(labels(&ui).contains(&"behind 0".to_string()) && !labels(&ui).contains(&"yes".to_string()));
+    assert!(!ui.dismiss_at(x, y));
+}
+
+#[test]
+fn a_menu_opens_below_its_button_or_above_at_the_bottom_edge() {
+    let menu = |align| {
+        let anchored = column((button("menu"), layer("m", column(vec!["item"; 4])).below()));
+        screen(column(anchored).align_main(align).fill())
+    };
+    let ui = menu(Align::Start);
+    let layer = |ui: &Ui| ui.semantics().into_iter().find(|s| s.role == Role::Layer).unwrap().rect;
+    let (anchor, m) = (find(&ui, "menu").rect, layer(&ui));
+    assert!(m.y >= anchor.y + anchor.h && m.x >= 8.0);
+    let ui = menu(Align::End);
+    let (anchor, m) = (find(&ui, "menu").rect, layer(&ui));
+    assert!(m.y + m.h <= anchor.y, "{m:?} should be over {anchor:?}");
+}
+
+#[test]
+fn a_layer_takes_no_space_and_is_not_cut_by_scrolling() {
+    let gap = |extra: bool| {
+        let ui = screen(scroll(column((text("a"), extra.then(|| layer("l", text("pop")).below()), text("b"))).gap(20.0)).height(60.0));
+        find(&ui, "b").rect.y
+    };
+    assert_eq!(gap(true), gap(false));
 }

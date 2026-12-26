@@ -1,4 +1,4 @@
-use kui_core::{Boundary, Edit};
+use kui_core::{Boundary, Edit, ScrollStep};
 use winit::{
     event::KeyEvent,
     keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey},
@@ -14,6 +14,8 @@ pub enum Command {
     Copy,
     Cut,
     Paste,
+    Dismiss,
+    Scroll(ScrollStep),
 }
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -28,8 +30,21 @@ fn read(key: &Key, physical: PhysicalKey, text: Option<&str>, modifiers: Modifie
     if *key == Key::Named(NamedKey::Tab) {
         return Some(Command::MoveFocus { backwards: select });
     }
+    match key {
+        Key::Named(NamedKey::Escape) => return Some(Command::Dismiss),
+        Key::Named(NamedKey::PageUp) => return Some(Command::Scroll(ScrollStep::Pages(-1.0))),
+        Key::Named(NamedKey::PageDown) => return Some(Command::Scroll(ScrollStep::Pages(1.0))),
+        _ => {}
+    }
     if !typing {
-        return matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space)).then_some(Command::Activate);
+        return Some(match key {
+            Key::Named(NamedKey::Enter | NamedKey::Space) => Command::Activate,
+            Key::Named(NamedKey::ArrowUp) => Command::Scroll(ScrollStep::Lines(-1.0)),
+            Key::Named(NamedKey::ArrowDown) => Command::Scroll(ScrollStep::Lines(1.0)),
+            Key::Named(NamedKey::Home) => Command::Scroll(ScrollStep::Start),
+            Key::Named(NamedKey::End) => Command::Scroll(ScrollStep::End),
+            _ => return None,
+        });
     }
     let shortcut = if MAC { modifiers.super_key() } else { modifiers.control_key() && !modifiers.alt_key() };
     let by_word = if MAC { modifiers.alt_key() } else { modifiers.control_key() };

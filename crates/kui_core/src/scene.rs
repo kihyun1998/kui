@@ -46,6 +46,8 @@ pub struct Quad {
     pub params: [f32; 4],
     pub color: [f32; 4],
     pub uv: [f32; 4],
+    /// Left, top, right and bottom of the area it may draw in.
+    pub clip: [f32; 4],
 }
 
 /// The rows of the glyph atlas that changed since the last frame.
@@ -73,14 +75,42 @@ pub trait Backend {
     fn draw(&mut self, frame: &Frame) -> bool;
 }
 
-#[derive(Default)]
 pub(crate) struct Scene {
     pub quads: Vec<Quad>,
-    /// Cuts glyphs and square-cornered rectangles at its left and right edges.
-    pub clip: Option<Rect>,
+    pub clip: [f32; 4],
+    pub opacity: f32,
+}
+
+const NO_CLIP: [f32; 4] = [-1e6, -1e6, 1e6, 1e6];
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self { quads: Vec::new(), clip: NO_CLIP, opacity: 1.0 }
+    }
 }
 
 impl Scene {
+    pub fn clear(&mut self) {
+        self.quads.clear();
+        self.begin_layer(1.0);
+    }
+
+    pub fn begin_layer(&mut self, opacity: f32) {
+        (self.clip, self.opacity) = (NO_CLIP, opacity);
+    }
+
+    /// Cuts what follows to `r` as well, and returns the clip to put back afterwards.
+    pub fn narrow(&mut self, r: Rect) -> [f32; 4] {
+        let old = self.clip;
+        self.clip = [old[0].max(r.x), old[1].max(r.y), old[2].min(r.x + r.w), old[3].min(r.y + r.h)];
+        old
+    }
+
+    /// Whether anything between `top` and `bottom` can be seen.
+    pub fn shows(&self, top: f32, bottom: f32) -> bool {
+        bottom > self.clip[1] && top < self.clip[3]
+    }
+
     pub fn rect(&mut self, r: Rect, radius: f32, color: Color) {
         self.push(r, [radius, 0.0, 0.0, 0.0], color, [0.0; 4]);
     }
@@ -93,16 +123,13 @@ impl Scene {
         self.push(r, [0.0, 0.0, 1.0, 0.0], color, uv);
     }
 
-    fn push(&mut self, mut r: Rect, params: [f32; 4], color: Color, mut uv: [f32; 4]) {
-        if let Some(clip) = self.clip {
-            let (left, right) = (r.x.max(clip.x), (r.x + r.w).min(clip.x + clip.w));
-            if right <= left {
-                return;
-            }
-            uv[0] += uv[2] * (left - r.x) / r.w;
-            uv[2] *= (right - left) / r.w;
-            (r.x, r.w) = (left, right - left);
+    fn push(&mut self, r: Rect, params: [f32; 4], color: Color, uv: [f32; 4]) {
+        let (margin, [left, top, right, bottom]) = (params[1] * 1.5 + 1.0, self.clip);
+        let outside = r.x - margin >= right || r.x + r.w + margin <= left || r.y - margin >= bottom || r.y + r.h + margin <= top;
+        if outside || right <= left || bottom <= top {
+            return;
         }
-        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], params, color: color.0, uv });
+        let color = color.alpha(color.0[3] * self.opacity).0;
+        self.quads.push(Quad { rect: [r.x, r.y, r.w, r.h], params, color, uv, clip: self.clip });
     }
 }

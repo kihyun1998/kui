@@ -15,13 +15,15 @@ use kui_core::{Backend, Cursor, Edit, Ui, on_wake};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
+    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
     window::{CursorIcon, Window, WindowId},
 };
 
 struct Wake;
+
+const WHEEL_LINE: f32 = 40.0;
 
 struct Runner {
     ui: Ui,
@@ -117,6 +119,10 @@ impl Runner {
                     self.ui.activate(id);
                 }
             }
+            Some(Command::Dismiss) => {
+                self.ui.dismiss();
+            }
+            Some(Command::Scroll(step)) => self.ui.scroll_step(step),
             Some(Command::Copy) => {
                 self.copy();
             }
@@ -182,8 +188,18 @@ impl ApplicationHandler<Wake> for Runner {
                     self.ui.select_to(at.x);
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self.window.as_ref().map_or(1.0, |(w, _)| w.scale_factor());
+                match delta {
+                    MouseScrollDelta::PixelDelta(by) => self.ui.scroll_by(x, y, -by.to_logical::<f32>(scale).y, false),
+                    MouseScrollDelta::LineDelta(_, lines) => self.ui.scroll_by(x, y, -lines * WHEEL_LINE, true),
+                }
+            }
             WindowEvent::CursorLeft { .. } => self.ui.pointer_left(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                if self.ui.dismiss_at(x, y) || self.ui.grab_scrollbar(x, y) {
+                    return;
+                }
                 let extend = self.modifiers.shift_key();
                 self.selecting = self.change(|ui| ui.place_caret(x, y, extend));
                 if !self.selecting {

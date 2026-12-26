@@ -1,13 +1,14 @@
 const canvas = document.querySelector('canvas');
 const main = document.querySelector('main');
 const ATLAS = 2048;
-const QUAD_BYTES = 64;
+const QUAD_BYTES = 80;
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec4 rect;
 layout(location = 1) in vec4 params;
 layout(location = 2) in vec4 color;
 layout(location = 3) in vec4 uv;
+layout(location = 4) in vec4 clip;
 uniform vec2 view;
 out vec2 from_center;
 out vec2 at_uv;
@@ -18,10 +19,11 @@ void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   half_size = rect.zw * 0.5;
   float margin = params.z > 0.5 ? 0.0 : params.y * 1.5 + 1.0;
-  from_center = (corner * 2.0 - 1.0) * (half_size + margin);
-  vec2 at = rect.xy + half_size + from_center;
+  vec2 center = rect.xy + half_size;
+  vec2 at = clamp(center + (corner * 2.0 - 1.0) * (half_size + margin), clip.xy, clip.zw);
+  from_center = at - center;
   gl_Position = vec4(at / view * vec2(2, -2) + vec2(-1, 1), 0, 1);
-  at_uv = uv.xy + corner * uv.zw;
+  at_uv = uv.xy + (at - rect.xy) / max(rect.zw, vec2(1e-6)) * uv.zw;
   fill = color;
   kind = params;
 }`;
@@ -68,7 +70,7 @@ function setUpGpu() {
   gl.useProgram(program);
   uniforms = { view: gl.getUniformLocation(program, 'view'), scale: gl.getUniformLocation(program, 'scale') };
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     gl.enableVertexAttribArray(i);
     gl.vertexAttribPointer(i, 4, gl.FLOAT, false, QUAD_BYTES, i * 16);
     gl.vertexAttribDivisor(i, 1);
@@ -127,7 +129,7 @@ function connectInput(input) {
   });
   input.addEventListener('compositionend', () => {
     composing = null;
-    sendInput(input);
+    queueMicrotask(() => sendInput(input));
   });
   input.addEventListener('input', () => sendInput(input));
   input.addEventListener('scroll', () => sendInput(input));
@@ -139,35 +141,62 @@ function connectInput(input) {
 }
 document.addEventListener('selectionchange', () => {
   const input = document.activeElement;
-  if (input.matches('main > input') && composing?.input !== input) sendInput(input);
+  if (input.matches('main input') && composing?.input !== input) sendInput(input);
 });
 
 const elements = new Map();
+const TAGS = { scroll: 'div', layer: 'div', modal: 'div' };
+function create(id, kind) {
+  const element = document.createElement(TAGS[kind] ?? kind);
+  element.dataset.id = id;
+  if (kind === 'input') connectInput(element);
+  if (kind === 'modal') {
+    element.setAttribute('role', 'dialog');
+    element.ariaModal = 'true';
+  }
+  if (kind === 'layer') element.setAttribute('role', 'group');
+  if (kind === 'scroll') {
+    element.className = 'scroll';
+    element.append(document.createElement('i'));
+    element.addEventListener('scroll', () => {
+      if (Math.abs(element.scrollTop - element.sentTop) < 1) return;
+      element.sentTop = NaN;
+      app.kui_scrolled(id, element.scrollTop);
+      schedule();
+    });
+  }
+  return element;
+}
+
 function describe(items) {
-  const old = new Map(elements);
-  items.forEach(([id, tag, x, y, w, h, fontSize, label, value, placeholder], i) => {
+  const present = new Set(items.map(([id]) => id));
+  for (const [id, element] of elements) {
+    if (present.has(id)) continue;
+    element.remove();
+    elements.delete(id);
+  }
+  const filled = new Map();
+  for (const [id, kind, container, inert, content, x, y, w, h, fontSize, label, value, placeholder] of items) {
     let element = elements.get(id);
-    if (!element) {
-      element = document.createElement(tag);
-      element.dataset.id = id;
-      elements.set(id, element);
-      if (tag === 'input') connectInput(element);
-    }
-    old.delete(id);
-    if (tag === 'input') {
-      element.setAttribute('aria-label', label);
+    if (!element) elements.set(id, element = create(id, kind));
+    if (kind === 'input') {
       element.placeholder = placeholder;
       if (element.value !== value && composing?.input !== element) element.value = value;
+    }
+    if (TAGS[kind] || kind === 'input') {
+      if (label) element.ariaLabel = label;
     } else if (element.textContent !== label) {
       element.textContent = label;
     }
+    if (kind === 'scroll') element.firstChild.style.height = `${content}px`;
+    element.inert = inert === 1;
     const line = fontSize ? `font-size:${fontSize}px;line-height:1.5;` : '';
-    element.style.cssText = `left:${x}px;top:${y}px;width:${tag === 'span' ? Math.ceil(w) : w}px;height:${h}px;${line}`;
-    if (main.children[i] !== element) main.insertBefore(element, main.children[i] ?? null);
-  });
-  for (const [id, element] of old) {
-    element.remove();
-    elements.delete(id);
+    const style = `left:${x}px;top:${y}px;width:${kind === 'span' ? Math.ceil(w) : w}px;height:${h}px;${line}`;
+    if (element.placed !== style) element.style.cssText = element.placed = style;
+    const parent = elements.get(container) ?? main;
+    const at = filled.get(parent) ?? (parent.className === 'scroll' ? 1 : 0);
+    filled.set(parent, at + 1);
+    if (parent.children[at] !== element) parent.insertBefore(element, parent.children[at] ?? null);
   }
 }
 
@@ -198,6 +227,15 @@ const imports = {
     gl.bufferData(gl.ARRAY_BUFFER, bytes(at, length), gl.STREAM_DRAW);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   },
+  scroll_to(id, offset) {
+    const element = elements.get(id);
+    if (element) element.scrollTop = element.sentTop = offset;
+  },
+  focus(id) {
+    const element = elements.get(id);
+    if (element) element.focus({ preventScroll: true });
+    else document.activeElement?.blur();
+  },
   describe: (at, length) => describe(JSON.parse(readText(at, length))),
 };
 
@@ -212,19 +250,36 @@ function resize() {
 resize();
 addEventListener('resize', resize);
 
+const NEEDS_FRAME = 1;
+const USED_UP = 2;
+const DRAGS = 4;
+let press = 0;
 const pointer = (kind) => (event) => {
-  if (app.kui_pointer(kind, event.clientX, event.clientY)) schedule();
+  const result = app.kui_pointer(kind, event.clientX, event.clientY);
+  if (result & NEEDS_FRAME) schedule();
+  return result;
 };
 addEventListener('pointermove', pointer(0));
-addEventListener('pointerdown', (event) => { if (event.button === 0) pointer(1)(event); });
+addEventListener('pointerdown', (event) => { press = event.button === 0 ? pointer(1)(event) : 0; });
+addEventListener('mousedown', (event) => { if (press & (USED_UP | DRAGS)) event.preventDefault(); });
+addEventListener('click', (event) => {
+  if (!(press & (USED_UP | DRAGS)) || event.detail === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 addEventListener('pointerup', (event) => {
   pointer(2)(event);
   if (event.pointerType !== 'mouse') pointer(3)(event);
 });
 addEventListener('pointercancel', pointer(3));
 document.documentElement.addEventListener('pointerleave', pointer(3));
+addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.isComposing || !app.kui_dismiss()) return;
+  event.preventDefault();
+  schedule();
+});
 
-const idOf = (element) => Number(element.closest?.('main > button, main > input')?.dataset.id ?? 0);
+const idOf = (element) => Number(element.closest?.('main button, main input')?.dataset.id ?? 0);
 main.addEventListener('click', (event) => {
   if (event.target.closest('button')) app.kui_activate(idOf(event.target));
 });

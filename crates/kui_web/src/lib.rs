@@ -1,6 +1,6 @@
 //! Runs kui in a browser. `js/kui.js` owns the canvas and the hidden DOM, and calls the functions exported here.
 
-use std::{cell::RefCell, fmt::Write, mem::size_of_val, ops::Range};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write, mem::size_of_val, ops::Range};
 
 use kui_core::{Backend, Editing, Frame, Role, Ui, on_wake};
 
@@ -12,6 +12,8 @@ unsafe extern "C" {
     fn draw_quads(quads: *const u8, bytes: usize, count: u32, r: f32, g: f32, b: f32);
     fn describe(json: *const u8, bytes: usize);
     fn load_font(font: *const u8, bytes: usize);
+    fn scroll_to(id: f64, offset: f64);
+    fn focus(id: f64);
     fn set_title(title: *const u8, bytes: usize);
 }
 
@@ -88,6 +90,14 @@ extern "C" fn kui_frame(milliseconds: f64) -> f64 {
             unsafe { describe(json.as_ptr(), json.len()) }
             p.described = json;
         }
+        for (id, offset) in p.ui.take_scroll_moves() {
+            // SAFETY: `kui.js` takes only numbers.
+            unsafe { scroll_to(id as f64, offset) }
+        }
+        if let Some(id) = p.ui.take_focus_move() {
+            // SAFETY: as above. `kui.js` reports the focus back after this call returns.
+            unsafe { focus(id.unwrap_or(0) as f64) }
+        }
         if p.ui.needs_frame() {
             return 0.0;
         }
@@ -95,18 +105,25 @@ extern "C" fn kui_frame(milliseconds: f64) -> f64 {
     })
 }
 
+const NEEDS_FRAME: u32 = 1;
+const USED_UP: u32 = 2;
+const DRAGS: u32 = 4;
+
 #[unsafe(no_mangle)]
 extern "C" fn kui_pointer(kind: u32, x: f32, y: f32) -> u32 {
     with_ui(|p| {
+        let mut result = 0;
         match kind {
             0 => p.ui.pointer_moved(x, y),
+            1 if p.ui.dismiss_at(x, y) => result = USED_UP,
+            1 if p.ui.grab_scrollbar(x, y) => result = DRAGS,
             1 => p.ui.pointer_pressed(x, y),
             2 => {
                 p.ui.pointer_released(x, y);
             }
             _ => p.ui.pointer_left(),
         }
-        u32::from(p.ui.needs_frame())
+        if p.ui.needs_frame() { result | NEEDS_FRAME } else { result }
     })
 }
 
@@ -118,6 +135,17 @@ extern "C" fn kui_activate(id: f64) {
 #[unsafe(no_mangle)]
 extern "C" fn kui_focus(id: f64, ring: u32) {
     with_ui(|p| p.ui.set_focus((id > 0.0).then_some(id as u64), ring != 0));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn kui_scrolled(id: f64, offset: f64) {
+    with_ui(|p| p.ui.set_scroll(id as u64, offset));
+}
+
+/// Returns whether Escape did something.
+#[unsafe(no_mangle)]
+extern "C" fn kui_dismiss() -> u32 {
+    with_ui(|p| u32::from(p.ui.dismiss()))
 }
 
 #[unsafe(no_mangle)]
@@ -164,15 +192,23 @@ fn push_json(out: &mut String, text: &str) {
 
 fn semantics_json(ui: &Ui) -> String {
     let mut out = String::from("[");
-    for (i, s) in ui.semantics().iter().enumerate() {
+    let all = ui.semantics();
+    let containers: BTreeMap<_, _> = all.iter().map(|s| (s.id, (s.rect, s.scroll.offset))).collect();
+    for (i, s) in all.iter().enumerate() {
         let tag = match s.role {
             Role::Text => "span",
             Role::Button => "button",
             Role::Input => "input",
+            Role::Scroll => "scroll",
+            Role::Layer => "layer",
+            Role::Modal => "modal",
         };
         let comma = if i > 0 { "," } else { "" };
-        let (r, id) = (s.rect, s.id);
-        let _ = write!(out, "{comma}[{id},\"{tag}\",{},{},{},{},{}", r.x, r.y, r.w, r.h, s.font_size);
+        let (r, id, inside) = (s.rect, s.id, s.container.unwrap_or(0));
+        let (outer, offset) = containers.get(&inside).copied().unwrap_or_default();
+        let (x, y) = (r.x - outer.x, f64::from(r.y - outer.y) + offset);
+        let (inert, content) = (u8::from(s.inert), s.scroll.content);
+        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{content},{x:.2},{y:.2},{},{},{}", r.w, r.h, s.font_size);
         for text in [&s.label, &s.value, &s.placeholder] {
             out.push(',');
             push_json(&mut out, text);

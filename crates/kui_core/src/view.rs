@@ -24,6 +24,9 @@ pub(crate) enum Kind {
     Flex(Flex),
     Input(Input),
     Themed(Rc<Theme>, Box<Element>),
+    Scroll(Scroll),
+    List(List),
+    Layer(Layer),
     Component(TypeId, Render),
 }
 
@@ -331,6 +334,122 @@ impl Input {
 impl View for Input {
     fn into_element(self) -> Element {
         plain(Kind::Input(self))
+    }
+}
+
+/// A view that moves up and down when it is taller than its space.
+pub struct Scroll {
+    pub(crate) child: Option<Box<Element>>,
+    pub(crate) height: Option<f32>,
+}
+
+/// Lets `view` scroll when it is taller than its space. Everything inside is built, so use [`list`] for many rows.
+pub fn scroll(view: impl View) -> Scroll {
+    Scroll { child: Some(Box::new(view.into_element())), height: None }
+}
+
+impl Scroll {
+    /// The most height it takes.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+}
+
+impl View for Scroll {
+    fn into_element(self) -> Element {
+        plain(Kind::Scroll(self))
+    }
+}
+
+/// A scrolling column that only builds the rows in view.
+pub struct List {
+    pub(crate) count: usize,
+    pub(crate) row_height: f32,
+    pub(crate) row: Rc<dyn Fn(usize) -> Element>,
+    pub(crate) height: Option<f32>,
+}
+
+/// A scrolling column of `count` rows, each `row_height` tall. `row` builds one from its index.
+///
+/// Only the rows in view exist, so state made inside a row is lost once the row scrolls away. Keep it in the list's
+/// component instead.
+pub fn list<V: View>(count: usize, row_height: f32, row: impl Fn(usize) -> V + 'static) -> List {
+    List { count, row_height, row: Rc::new(move |i| row(i).into_element()), height: None }
+}
+
+impl List {
+    /// The most height it takes.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+}
+
+impl View for List {
+    fn into_element(self) -> Element {
+        plain(Kind::List(self))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Placement {
+    Center,
+    Below,
+    Above,
+    Corner,
+}
+
+/// A view drawn above the rest of the window.
+pub struct Layer {
+    pub(crate) label: String,
+    pub(crate) child: Option<Box<Element>>,
+    pub(crate) placement: Placement,
+    pub(crate) modal: bool,
+    pub(crate) on_dismiss: Option<Rc<dyn Fn()>>,
+}
+
+/// Draws `view` above the rest of the window, in the middle of it. It takes no space where it is written.
+/// `label` is what a screen reader calls it.
+pub fn layer(label: impl Into<String>, view: impl View) -> Layer {
+    Layer { label: label.into(), child: Some(Box::new(view.into_element())), placement: Placement::Center, modal: false, on_dismiss: None }
+}
+
+impl Layer {
+    /// Puts it under the container it is written in, or over it where there is no room.
+    pub fn below(mut self) -> Self {
+        self.placement = Placement::Below;
+        self
+    }
+
+    /// Puts it over the container it is written in, or under it where there is no room.
+    pub fn above(mut self) -> Self {
+        self.placement = Placement::Above;
+        self
+    }
+
+    /// Puts it in the bottom right corner of the window.
+    pub fn corner(mut self) -> Self {
+        self.placement = Placement::Corner;
+        self
+    }
+
+    /// Dims the rest of the window and keeps the pointer and the keyboard inside.
+    pub fn modal(mut self) -> Self {
+        self.modal = true;
+        self
+    }
+
+    /// Runs on Escape and on a press outside, which then does nothing else. The app must take the layer away.
+    pub fn on_dismiss(mut self, action: impl Fn() + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(action));
+        self
+    }
+}
+
+impl View for Layer {
+    fn into_element(self) -> Element {
+        plain(Kind::Layer(self))
     }
 }
 

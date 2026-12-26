@@ -3,7 +3,7 @@
 kui is a free, open source Rust UI framework with a component library in the spirit of [uiarc](https://github.com/kuratlielia/uiarc). The first priority is a smooth screen. The final name is chosen before the first release, because `kui` is taken on crates.io.
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
-2. **Foundations.** Done: theme, one-line text input. Left: public spring animation, scrolling, overlays, focus scopes, flexible layout, desktop accessibility.
+2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones. Left: public spring animation, flexible layout, desktop accessibility.
 3. **The first 12 components:** Button, Text, Input, Checkbox, Switch, Card, Tabs, Dialog, Dropdown menu, Tooltip, Toast, long list.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
@@ -17,3 +17,15 @@ Mobile and embedded Linux come after the first release.
 - Desktop Korean input was tried by hand on macOS only: finishing a syllable with an arrow, Enter or Tab, clicking away while composing, and copy, paste and select all on the Korean layout. Windows and Linux are untried.
 - Text fields have no undo, no double-click selection and no right-click menu on the desktop.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
+- Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find and screen readers only reach the rows in view.
+- Layers fade in but disappear at once. Tooltips also need a hover event, which apps cannot get yet.
+- Scrolling is vertical only, and does not stretch past the end on macOS.
+
+## Measurements
+
+Scrolling the `list` example with 10,000 rows, 560 by 640 at 2x, on an Apple M2 with a 60 Hz display, 2026-12-27:
+
+| | Frame rate | Longest gap | kui's own work per frame |
+|---|---|---|---|
+| Mac window, optimized build | 60.0 fps over 306 frames | 17.2 ms | 0.14 ms median, 0.20 ms at p99 |
+| Headless Chrome | 60.0 fps over 244 frames | under 20 ms | 0.62 ms average, all main-thread work |

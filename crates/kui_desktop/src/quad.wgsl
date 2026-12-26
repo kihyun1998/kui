@@ -7,6 +7,7 @@ struct In {
     @location(1) params: vec4f,
     @location(2) color: vec4f,
     @location(3) uv: vec4f,
+    @location(4) clip: vec4f,
 }
 struct Out {
     @builtin(position) at: vec4f,
@@ -23,10 +24,11 @@ fn vertex(@builtin(vertex_index) index: u32, in: In) -> Out {
     let half_size = in.rect.zw * 0.5;
     let margin = select(in.params.y * 1.5 + 1.0, 0.0, in.params.z > 0.5);
     var out: Out;
-    out.from_center = (corner * 2.0 - 1.0) * (half_size + margin);
-    let at = in.rect.xy + half_size + out.from_center;
+    let center = in.rect.xy + half_size;
+    let at = clamp(center + (corner * 2.0 - 1.0) * (half_size + margin), in.clip.xy, in.clip.zw);
+    out.from_center = at - center;
     out.at = vec4f(at / view.size * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
-    out.uv = in.uv.xy + corner * in.uv.zw;
+    out.uv = in.uv.xy + (at - in.rect.xy) / max(in.rect.zw, vec2f(1e-6)) * in.uv.zw;
     out.half_size = half_size;
     out.color = in.color;
     out.params = in.params;

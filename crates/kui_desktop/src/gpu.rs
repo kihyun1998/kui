@@ -24,7 +24,7 @@ const FLOATS_PER_QUAD: usize = size_of::<Quad>() / size_of::<f32>();
 fn quad_bytes(quads: &[Quad]) -> Vec<u8> {
     let mut out = Vec::with_capacity(size_of_val(quads));
     for q in quads {
-        let floats: [[f32; 4]; FLOATS_PER_QUAD / 4] = [q.rect, q.params, q.color, q.uv];
+        let floats: [[f32; 4]; FLOATS_PER_QUAD / 4] = [q.rect, q.params, q.color, q.uv, q.clip];
         out.extend(floats.as_flattened().iter().flat_map(|f| f.to_ne_bytes()));
     }
     out
@@ -96,7 +96,7 @@ impl Painter {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
                 })],
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
