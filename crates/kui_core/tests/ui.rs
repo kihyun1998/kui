@@ -1156,6 +1156,22 @@ fn a_view_leaves_from_where_it_was_while_the_others_close_up() {
 }
 
 #[test]
+fn a_leaving_view_stays_in_place_while_its_column_moves() {
+    let (mut ui, first, _) = with_state(true, |first| {
+        let above = (!first).then(|| boxed(Color::WHITE, 50.0, 100.0));
+        let moving = column((first.then(|| boxed(RED, 50.0, 40.0).appear(Motion::fade())), text("after"))).animate();
+        column((above, moving)).into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    let before = drawn(&mut ui, now, RED)[0][1];
+    first.set(false);
+    let going = film(&mut ui, &mut now, RED);
+    assert!(going.len() > 3, "{going:?}");
+    assert!(going.iter().all(|b| (b[1] - before).abs() < 0.6), "from {before}: {going:?}");
+}
+
+#[test]
 fn an_animated_layer_moves_what_is_in_it() {
     let (mut ui, wide, _) = with_state(false, |wide| column(layer("card", boxed(RED, if wide { 200.0 } else { 100.0 }, 40.0)).animate()).into_element());
     let mut now = 0.0;
