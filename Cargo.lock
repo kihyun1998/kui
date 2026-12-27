@@ -770,8 +770,11 @@ name = "kui_desktop"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "kui_core",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pollster",
  "wgpu",
  "winit",
@@ -887,6 +890,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "motion"
+version = "0.0.0"
+dependencies = [
+ "kui",
 ]
 
 [[package]]

@@ -243,6 +243,11 @@ const { instance } = await WebAssembly.instantiateStreaming(fetch('app.wasm'), {
 app = instance.exports;
 app.main(0, 0);
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const sendReducedMotion = () => app.kui_reduce_motion(reducedMotion.matches ? 1 : 0);
+sendReducedMotion();
+reducedMotion.addEventListener('change', sendReducedMotion);
+
 function resize() {
   app.kui_resize(innerWidth, innerHeight, devicePixelRatio);
   schedule();

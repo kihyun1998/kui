@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use kui_core::{
-    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, layer, list, on_wake, row,
+    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Motion, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, layer, list, on_wake, row,
     scroll, text, themed,
 };
 
@@ -814,4 +814,662 @@ fn widths_shares_and_wrapping_hold_inside_scrolling_areas_and_list_rows() {
         assert!(at(LONG).h > 24.0);
         near(at("b").x + at("b").w, 400.0);
     }
+}
+
+const FRAME: f64 = 1.0 / 60.0;
+const RED: Color = Color::rgb(255, 0, 0);
+
+fn boxed(color: Color, w: f32, h: f32) -> kui_core::Flex {
+    column(None::<&str>).padding(h / 2.0).width(w).background(color)
+}
+
+fn drawn(ui: &mut Ui, now: f64, color: Color) -> Vec<[f32; 5]> {
+    let quads = ui.frame(now).quads.iter().filter(|q| q.params[2] == 0.0 && q.color[..3] == color.0[..3]);
+    quads.map(|q| [q.rect[0], q.rect[1], q.rect[2], q.rect[3], q.color[3]]).collect()
+}
+
+fn film(ui: &mut Ui, now: &mut f64, color: Color) -> Vec<[f32; 5]> {
+    let mut shots = Vec::new();
+    while ui.needs_frame() {
+        *now += FRAME;
+        shots.extend(drawn(ui, *now, color).first());
+        assert!(shots.len() < 200 && *now < 100.0, "it never settles: {:?}", shots.last());
+    }
+    shots
+}
+
+fn with_state<T: Clone + 'static>(first: T, render: impl Fn(T) -> kui_core::Element + 'static) -> (Ui, State<T>, Rc<Cell<usize>>) {
+    let (kept, runs) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (k, r) = (kept.clone(), runs.clone());
+    let ui = screen(component(move |cx: &mut Cx| {
+        let state = cx.state(|| first.clone());
+        k.set(Some(state));
+        r.set(r.get() + 1);
+        render(state.get())
+    }));
+    (ui, kept.get().unwrap(), runs)
+}
+
+#[test]
+fn a_removed_view_goes_the_way_it_came() {
+    let (mut ui, shown, runs) = with_state(false, |shown| {
+        column((shown.then(|| boxed(RED, 40.0, 20.0).appear(Motion::slide(0.0, 30.0))), text("after"))).into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    shown.set(true);
+    let coming = film(&mut ui, &mut now, RED);
+    let [first, last] = [coming[0], *coming.last().unwrap()];
+    assert!(first[4] < 0.5 && first[1] > 10.0, "it starts faint and below: {first:?}");
+    assert_eq!(last, [0.0, 0.0, 40.0, 20.0, 1.0]);
+    assert!(coming.len() > 10, "{}", coming.len());
+
+    shown.set(false);
+    let going = film(&mut ui, &mut now, RED);
+    assert!(going.len() > 3, "{going:?}");
+    assert!(going.windows(2).all(|w| w[1][4] <= w[0][4] && w[1][1] >= w[0][1]), "it fades and sinks: {going:?}");
+    assert!(going.last().unwrap()[4] < 0.3, "{going:?}");
+    assert_eq!(drawn(&mut ui, now, RED), [] as [[f32; 5]; 0]);
+    assert_eq!(find(&ui, "after").rect.y, 0.0, "it takes no space");
+    assert_eq!(runs.get(), 3, "a component runs once per change");
+}
+
+#[test]
+fn a_leaving_view_takes_no_clicks_no_keyboard_and_is_not_read_out() {
+    let clicks = Rc::new(Cell::new(0));
+    let c = clicks.clone();
+    let (mut ui, shown, _) = with_state(true, move |shown| {
+        let (c, s) = (c.clone(), c.clone());
+        column((shown.then(|| {
+            column((input("name", "").on_submit(move || s.set(s.get() + 1)), button("go").on_click(move || c.set(c.get() + 1)))).padding(5.0).background(RED).appear(Motion::fade())
+        }),))
+        .into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    let (go, name) = (find(&ui, "go"), find(&ui, "name"));
+    let (x, y) = (go.rect.x + 5.0, go.rect.y + 5.0);
+    ui.set_focus(Some(name.id), true);
+    ui.compose("하", None);
+    ui.pointer_pressed(x, y);
+    shown.set(false);
+    assert_eq!(drawn(&mut ui, now, RED).len(), 1, "it is still drawn");
+    assert_eq!(labels(&ui), [] as [&str; 0]);
+    assert_eq!((ui.focused(), ui.accepts_text(), ui.cursor()), (None, false, Cursor::Default));
+    assert_eq!(ui.pointer_released(x, y), None);
+    ui.pointer_pressed(x, y);
+    assert_eq!(ui.pointer_released(x, y), None);
+    ui.move_focus(false);
+    ui.set_focus(Some(name.id), true);
+    assert_eq!(ui.focused(), None);
+    ui.activate(go.id);
+    ui.submit(name.id);
+    ui.set_editing(name.id, Editing { text: "late".into(), ..Editing::default() });
+    assert_eq!(clicks.get(), 0);
+    shown.set(true);
+    ui.frame(now);
+    assert_eq!(find(&ui, "name").value, "하");
+    ui.set_focus(Some(name.id), true);
+    assert!(ui.focused().is_some() && !ui.is_composing(), "the syllable was finished when it left");
+}
+
+#[test]
+fn a_view_that_comes_back_turns_around() {
+    let (mut ui, shown, _) = with_state(true, |shown| {
+        column((shown.then(|| component(|cx: &mut Cx| {
+            let count = cx.state(|| 0);
+            row((boxed(RED, 40.0, 20.0), button(format!("n{}", count.get())).on_click(move || count.update(|n| *n += 1)))).appear(Motion::slide(50.0, 0.0))
+        })), boxed(Color::WHITE, 40.0, 20.0)))
+        .into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    click(&mut ui, "n0");
+    shown.set(false);
+    let mut before = [0.0; 5];
+    for _ in 0..3 {
+        now += FRAME;
+        before = drawn(&mut ui, now, RED)[0];
+    }
+    assert!(before[4] < 0.9 && before[4] > 0.2, "half way out: {before:?}");
+    shown.set(true);
+    let back = film(&mut ui, &mut now, RED);
+    assert!((back[0][4] - before[4]).abs() < 0.2 && (back[0][0] - before[0]).abs() < 10.0, "from {before:?} to {:?}", back[0]);
+    assert!(back[0][4] < before[4], "it keeps its speed at first: {before:?} to {:?}", back[0]);
+    assert_eq!(*back.last().unwrap(), [0.0, 0.0, 40.0, 20.0, 1.0]);
+    assert_eq!(labels(&ui), ["n1"], "it is the same view, with its state");
+}
+
+#[test]
+fn a_layer_fades_out_and_gives_the_keyboard_back_at_once() {
+    let mut ui = open_dialog();
+    let mut now = 0.0;
+    film(&mut ui, &mut now, Color::rgb(13, 20, 51));
+    let backdrop = |ui: &mut Ui, now: f64| ui.frame(now).quads.iter().find(|q| q.rect == [0.0, 0.0, 400.0, 300.0]).map_or(0.0, |q| q.color[3]);
+    assert_eq!(backdrop(&mut ui, now), 0.45);
+    assert!(ui.dismiss());
+    now += FRAME;
+    backdrop(&mut ui, now);
+    now += FRAME;
+    let faint = backdrop(&mut ui, now);
+    assert!(faint > 0.1 && faint < 0.45, "{faint}");
+    assert_eq!(ui.focused(), Some(find(&ui, "open").id));
+    assert!(!find(&ui, "open").inert && !ui.dismiss() && !ui.dismiss_at(200.0, 250.0));
+    let behind = find(&ui, "behind 0").rect;
+    ui.pointer_moved(behind.x + 5.0, behind.y + 5.0);
+    assert_eq!(ui.cursor(), Cursor::Pointer);
+    ui.pointer_left();
+    film(&mut ui, &mut now, RED);
+    assert_eq!(backdrop(&mut ui, now), 0.0);
+}
+
+#[test]
+fn what_is_inside_a_leaving_layer_goes_with_it() {
+    let (mut ui, shown, _) = with_state(true, |shown| {
+        let menu = layer("inner", boxed(RED, 30.0, 30.0)).below();
+        column(shown.then(|| layer("outer", column((text("in"), menu))))).into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    shown.set(false);
+    let going = film(&mut ui, &mut now, RED);
+    assert!(going.len() > 3 && going.last().unwrap()[4] < 0.3, "{going:?}");
+    assert!(ui.semantics().is_empty());
+    assert_eq!(drawn(&mut ui, now, RED).len(), 0);
+}
+
+#[test]
+fn a_missing_view_keeps_the_place_of_the_ones_after_it() {
+    let (mut ui, shown, _) = with_state(false, |shown| column((shown.then(|| input("first", "")), input("second", ""))).into_element());
+    let second = find(&ui, "second");
+    ui.set_focus(Some(second.id), false);
+    ui.commit("가");
+    shown.set(true);
+    ui.frame(0.0);
+    assert_eq!((labels(&ui), ui.focused()), (vec!["first".into(), "second".into()], Some(second.id)));
+    assert_eq!(find(&ui, "second").value, "가");
+}
+
+#[test]
+fn a_removed_row_goes_but_scrolled_rows_come_at_once() {
+    let (mut ui, first, _) = with_state(0, |first| {
+        list(1000, 50.0, move |i| keyed(i + first, boxed(if i + first == 1 { RED } else { Color::WHITE }, 40.0, 20.0).appear(Motion::fade()))).into_element()
+    });
+    assert_eq!(drawn(&mut ui, 0.0, RED), [[0.0, 50.0, 40.0, 20.0, 1.0]]);
+    assert!(!ui.needs_frame());
+    ui.scroll_by(5.0, 5.0, 1000.0, false);
+    assert!(drawn(&mut ui, 0.0, Color::WHITE).iter().all(|b| b[4] == 1.0));
+    ui.scroll_by(5.0, 5.0, -990.0, false);
+    ui.frame(0.0);
+    first.set(2);
+    let mut now = 0.0;
+    let going = film(&mut ui, &mut now, RED);
+    assert!(going.len() > 3 && going.iter().all(|b| b[1] == 40.0), "{going:?}");
+}
+
+fn knob(on: bool) -> kui_core::Element {
+    let knob = boxed(RED, 20.0, 20.0).animate();
+    row(knob).align_main(if on { Align::End } else { Align::Start }).width(100.0).background(Color::WHITE).into_element()
+}
+
+#[test]
+fn an_animated_view_moves_to_its_new_place() {
+    let (mut ui, on, runs) = with_state(false, knob);
+    let mut now = 0.0;
+    assert_eq!(drawn(&mut ui, now, RED)[0][0], 0.0);
+    assert!(!ui.needs_frame(), "it does not move when it is first put on screen");
+    on.set(true);
+    let xs: Vec<_> = film(&mut ui, &mut now, RED).iter().map(|b| b[0]).collect();
+    assert_eq!((xs[0], *xs.last().unwrap()), (0.0, 80.0));
+    assert!(xs.windows(2).all(|w| (w[1] - w[0]).abs() < 20.0) && xs.len() > 15 && xs.len() < 60, "{xs:?}");
+    assert_eq!(runs.get(), 2, "no frame of the animation runs the component");
+}
+
+#[test]
+fn a_target_that_changes_on_the_way_keeps_position_and_speed() {
+    let (mut ui, on, _) = with_state(false, knob);
+    let (mut now, mut xs) = (0.0, Vec::new());
+    on.set(true);
+    for i in 0..12 {
+        if i == 6 {
+            on.set(false);
+        }
+        now += FRAME;
+        xs.push(drawn(&mut ui, now, RED)[0][0]);
+    }
+    let speed: Vec<_> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(speed[4] > 5.0, "it is on its way: {xs:?}");
+    assert!(speed[5] > 0.0, "it goes on before it turns: {xs:?}");
+    assert!((speed[5] - speed[4]).abs() < 11.0, "{speed:?}");
+    assert!(*speed.last().unwrap() < 0.0, "{speed:?}");
+    assert_eq!(film(&mut ui, &mut now, RED).last().unwrap()[0], 0.0);
+}
+
+#[test]
+fn an_animated_view_changes_size_opacity_and_colour_smoothly() {
+    let (blue, clear) = (Color::rgb(0, 0, 255), Color::TRANSPARENT);
+    let (mut ui, big, _) = with_state(false, move |big| {
+        let size = if big { 200.0 } else { 100.0 };
+        let shape = boxed(if big { blue } else { RED }, size, size).animate();
+        let fading = boxed(if big { Color::WHITE } else { clear }, 10.0, 10.0).opacity(if big { 1.0 } else { 0.5 }).animate();
+        column((shape, fading)).into_element()
+    });
+    big.set(true);
+    let mut seen = Vec::new();
+    for i in 0..80 {
+        let frame = ui.frame(f64::from(i) * FRAME);
+        let at = |x: f32, q: &&kui_core::Quad| q.rect[2] == x;
+        let shape = frame.quads.iter().find(|q| q.rect[2] >= 100.0).unwrap();
+        let faint = frame.quads.iter().find(|q| at(10.0, q)).map_or([0.0; 4], |q| q.color);
+        seen.push((shape.rect, shape.color, faint));
+    }
+    let (first, middle, last) = (seen[0], seen[4], seen[79]);
+    assert_eq!((first.0[2], first.0[3], first.1), (100.0, 100.0, RED.0));
+    assert!(middle.0[2] > 110.0 && middle.0[2] < 190.0 && middle.0[2] == middle.0[3], "{middle:?}");
+    assert!(middle.1[0] > 0.1 && middle.1[2] > 0.1 && middle.1[0] < 0.9, "{middle:?}");
+    assert!(middle.2[3] > 0.05 && middle.2[3] < 0.95, "{middle:?}");
+    assert!(middle.2[..3].iter().all(|c| *c > 0.99), "a colour that starts clear does not pass through black: {middle:?}");
+    assert_eq!((last.0[2], last.1, last.2), (200.0, blue.0, Color::WHITE.0));
+    assert!(!ui.needs_frame());
+}
+
+#[test]
+fn no_frame_is_drawn_after_the_last_change() {
+    let (mut ui, on, _) = with_state(false, |on| boxed(RED, 10.0, 10.0).opacity(if on { 1.0 } else { 0.5 }).animate().into_element());
+    let mut now = 0.0;
+    ui.frame(now);
+    on.set(true);
+    let shots = film(&mut ui, &mut now, RED);
+    let [.., before, last] = shots[..] else { panic!("{shots:?}") };
+    assert!(before != last && last[4] == 1.0, "{before:?} {last:?}");
+}
+
+#[test]
+fn a_view_without_animate_jumps() {
+    let shade = |ui: &mut Ui| ui.frame(0.0).quads.iter().find(|q| q.rect[2] == 7.0).unwrap().color;
+    let grey = Color([0.4, 0.4, 0.4, 0.5]);
+    let (mut ui, on, _) = with_state(false, move |on| boxed(if on { grey } else { RED }, 7.0, 7.0).into_element());
+    assert_eq!(shade(&mut ui), RED.0);
+    on.set(true);
+    assert!(shade(&mut ui).iter().zip(grey.0).all(|(a, b)| (a - b).abs() < 0.001));
+
+    let (mut ui, on, _) = with_state(false, |on| {
+        row(boxed(RED, if on { 60.0 } else { 20.0 }, 20.0).opacity(if on { 0.5 } else { 1.0 })).align_main(if on { Align::End } else { Align::Start }).width(100.0).into_element()
+    });
+    on.set(true);
+    assert_eq!(drawn(&mut ui, 0.0, RED), [[40.0, 0.0, 60.0, 20.0, 0.5]]);
+    assert!(!ui.needs_frame());
+}
+
+#[test]
+fn an_animated_view_goes_along_with_scrolling_resizing_and_its_container() {
+    let (mut ui, extra, _) = with_state(false, |extra| {
+        let end = row(boxed(RED, 20.0, 20.0).animate()).align_main(Align::End).fill();
+        scroll(column((extra.then(|| boxed(Color::WHITE, 10.0, 40.0)), column(end).width(100.0), column(vec!["x"; 40])))).into_element()
+    });
+    extra.set(true);
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][1], 40.0, "its container moved");
+    ui.scroll_by(5.0, 5.0, 25.0, false);
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][1], 15.0, "scrolling");
+    assert!(!ui.needs_frame());
+
+    let mut ui = screen(row(boxed(RED, 20.0, 20.0).animate()).align_main(Align::End).fill());
+    ui.resize(300.0, 300.0, 2.0);
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][0], 280.0, "resizing the window");
+    assert!(!ui.needs_frame());
+}
+
+#[test]
+fn animated_views_inside_each_other_move_as_one() {
+    let (mut ui, open, _) = with_state(false, |open| {
+        let card = column((open.then(|| boxed(Color::WHITE, 40.0, 60.0)), component(|_: &mut Cx| boxed(RED, 40.0, 20.0)).animate())).animate();
+        column(card).align_main(Align::Center).fill().into_element()
+    });
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][1], 140.0);
+    open.set(true);
+    let mut now = 0.0;
+    let ys: Vec<_> = film(&mut ui, &mut now, RED).iter().map(|b| b[1]).collect();
+    assert_eq!((ys[0], *ys.last().unwrap()), (140.0, 170.0));
+    assert!(ys.iter().all(|y| *y >= 140.0 && *y < 175.0), "{ys:?}");
+}
+
+#[test]
+fn a_view_leaves_from_where_it_was_while_the_others_close_up() {
+    let (mut ui, first, _) = with_state(true, |first| {
+        let toast = |color| boxed(color, 50.0, 40.0).animate().appear(Motion::fade());
+        let toasts = column((first.then(|| keyed("a", toast(RED))), keyed("b", toast(Color::WHITE)))).animate();
+        layer("toasts", toasts).corner().into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    assert_eq!(drawn(&mut ui, now, RED)[0][1], 200.0);
+    first.set(false);
+    let mut both = Vec::new();
+    for _ in 0..4 {
+        now += FRAME;
+        both.push((drawn(&mut ui, now, RED)[0][1], drawn(&mut ui, now, Color::WHITE)[0][1]));
+    }
+    let frame = ui.frame(now);
+    let at = |color: Color| frame.quads.iter().position(|q| q.color[..3] == color.0[..3]);
+    assert!(at(RED) < at(Color::WHITE), "it goes behind the others");
+    assert!(both.iter().all(|(a, b)| (a - 200.0).abs() < 0.6 && (b - 240.0).abs() < 0.6), "{both:?}");
+}
+
+#[test]
+fn an_animated_layer_moves_what_is_in_it() {
+    let (mut ui, wide, _) = with_state(false, |wide| column(layer("card", boxed(RED, if wide { 200.0 } else { 100.0 }, 40.0)).animate()).into_element());
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    wide.set(true);
+    let shots = film(&mut ui, &mut now, RED);
+    assert_eq!((shots[0], *shots.last().unwrap()), ([150.0, 130.0, 100.0, 40.0, 1.0], [100.0, 130.0, 200.0, 40.0, 1.0]));
+    assert!(shots.iter().all(|b| (b[0] + b[2] / 2.0 - 200.0).abs() < 0.6), "it stays in the middle: {shots:?}");
+}
+
+#[test]
+fn a_leaving_menu_stays_with_its_button() {
+    let (mut ui, open, _) = with_state(true, |open| {
+        let menu = open.then(|| layer("menu", boxed(RED, 30.0, 30.0)).below());
+        column(((!open).then(|| boxed(Color::WHITE, 10.0, 50.0)), column((button("b"), menu)).animate())).into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    let y = drawn(&mut ui, now, RED)[0][1];
+    open.set(false);
+    now += FRAME;
+    assert_eq!(drawn(&mut ui, now, RED)[0][1], y);
+    now += FRAME;
+    let later = drawn(&mut ui, now, RED)[0][1];
+    assert!(later > y && later < y + 50.0, "{y} to {later}");
+}
+
+#[test]
+fn reduced_motion_goes_straight_to_the_target() {
+    let (mut ui, on, runs) = with_state(false, |on| {
+        let toast = on.then(|| boxed(Color::rgb(0, 255, 0), 40.0, 20.0).appear(Motion::slide(0.0, 30.0)));
+        let dialog = on.then(|| layer("l", boxed(Color::rgb(0, 0, 255), 40.0, 20.0)));
+        column((knob(on), toast, dialog, button("b"), scroll(column(vec!["x"; 40])))).into_element()
+    });
+    ui.set_reduced_motion(true);
+    on.set(true);
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][0], 80.0);
+    assert_eq!(drawn(&mut ui, 0.0, Color::rgb(0, 255, 0)), [[0.0, 20.0, 40.0, 20.0, 1.0]]);
+    assert_eq!(drawn(&mut ui, 0.0, Color::rgb(0, 0, 255))[0][4], 1.0);
+    assert!(!ui.needs_frame());
+    let b = find(&ui, "b").rect;
+    ui.pointer_moved(b.x + 5.0, b.y + 5.0);
+    ui.scroll_by(5.0, 200.0, 40.0, true);
+    ui.frame(0.0);
+    assert_eq!(ui.semantics().iter().find(|s| s.role == Role::Scroll).unwrap().scroll.offset, 40.0);
+    assert!(!ui.needs_frame(), "hovering and a wheel do not start an animation either");
+    on.set(false);
+    assert_eq!(drawn(&mut ui, 0.0, Color::rgb(0, 255, 0)).len() + drawn(&mut ui, 0.0, Color::rgb(0, 0, 255)).len(), 0);
+    assert!(!ui.needs_frame());
+
+    on.set(true);
+    ui.set_reduced_motion(false);
+    assert_eq!(drawn(&mut ui, 1.0, RED)[0][0], 0.0);
+    assert!(ui.needs_frame());
+    ui.set_reduced_motion(true);
+    assert!(ui.needs_frame());
+    assert_eq!(drawn(&mut ui, 1.1, RED)[0][0], 80.0, "asking for it on the way ends the way");
+    assert!(!ui.needs_frame());
+    assert_eq!(runs.get(), 4);
+}
+
+#[test]
+fn a_leaving_component_does_not_run_and_is_dropped_when_it_is_gone() {
+    let (kept, runs) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (k, r, value) = (kept.clone(), runs.clone(), Rc::new(()));
+    let v = value.clone();
+    let (mut ui, shown, _) = with_state(true, move |shown| {
+        let (k, r, v) = (k.clone(), r.clone(), v.clone());
+        let child = move |cx: &mut Cx| {
+            let n = cx.state(|| 0);
+            let v = v.clone();
+            cx.state(move || v);
+            k.set(Some(n));
+            r.set(r.get() + 1);
+            column((text(format!("n{}", n.get())), boxed(RED, 10.0, 10.0))).appear(Motion::fade())
+        };
+        column(shown.then(|| component(child))).into_element()
+    });
+    let mut now = 0.0;
+    film(&mut ui, &mut now, RED);
+    let n: State<i32> = kept.get().unwrap();
+    let (before, holders) = (runs.get(), Rc::strong_count(&value));
+    n.set(1);
+    shown.set(false);
+    ui.frame(now);
+    n.set(2);
+    ui.frame(now);
+    assert_eq!(runs.get(), before);
+    shown.set(true);
+    ui.frame(now);
+    assert_eq!((labels(&ui), runs.get()), (vec!["n2".to_string()], before + 1));
+    shown.set(false);
+    film(&mut ui, &mut now, RED);
+    assert!(Rc::strong_count(&value) < holders, "its state is dropped");
+    n.set(3);
+    assert!(!ui.needs_frame());
+}
+
+#[test]
+fn a_view_comes_back_in_its_own_place() {
+    let (mut ui, shown, _) = with_state([true, true], |[a, b]| {
+        column((a.then(|| text("a").appear(Motion::fade())), b.then(|| text("b").appear(Motion::fade())))).into_element()
+    });
+    film(&mut ui, &mut 0.0, RED);
+    let b = find(&ui, "b").id;
+    shown.set([false, false]);
+    ui.frame(9.0);
+    shown.set([false, true]);
+    ui.frame(9.0);
+    assert_eq!(find(&ui, "b").id, b);
+}
+
+#[test]
+fn a_centred_layer_moves_with_its_own_motion_and_not_with_its_container() {
+    let (mut ui, state, _) = with_state((false, false), |(shown, moved)| {
+        let dialog = shown.then(|| component(|_: &mut Cx| layer("l", boxed(RED, 40.0, 20.0))).appear(Motion::slide(0.0, 30.0)));
+        column((moved.then(|| boxed(Color::WHITE, 10.0, 50.0)), column(dialog).animate())).into_element()
+    });
+    let mut now = 0.0;
+    state.set((true, false));
+    let coming = film(&mut ui, &mut now, RED);
+    assert!(coming[0][1] > 145.0 && coming.last().unwrap()[1] == 140.0, "{coming:?}");
+    state.set((true, true));
+    assert!(film(&mut ui, &mut now, RED).iter().all(|b| b[1] == 140.0));
+}
+
+#[test]
+fn what_scrolls_or_hangs_inside_a_moving_view_starts_where_it_was() {
+    for hangs in [false, true] {
+        let (mut ui, moved, _) = with_state(false, move |moved| {
+            let inside = column((moved.then(|| boxed(Color::WHITE, 10.0, 20.0)), boxed(RED, 40.0, 10.0).animate()));
+            let holder = if hangs { layer("l", inside).below().into_element() } else { scroll(inside).height(80.0).into_element() };
+            column((moved.then(|| boxed(Color::WHITE, 10.0, 40.0)), column((text("x"), holder)).animate())).into_element()
+        });
+        let mut now = 0.0;
+        film(&mut ui, &mut now, RED);
+        let before = drawn(&mut ui, now, RED)[0];
+        moved.set(true);
+        let shots = film(&mut ui, &mut now, RED);
+        assert_eq!((shots[0], shots.last().unwrap()[1]), (before, before[1] + 60.0), "hangs: {hangs}");
+    }
+}
+
+#[test]
+fn a_box_that_changes_size_cuts_what_is_in_it() {
+    let clips = |back: Color| {
+        let (mut ui, big, _) = with_state(false, move |big| column((boxed(RED, 10.0, 20.0), big.then(|| boxed(Color::rgb(0, 0, 255), 10.0, 80.0)))).background(back).animate().into_element());
+        big.set(true);
+        ui.frame(0.0);
+        ui.frame(FRAME * 3.0);
+        let quads = ui.frame(FRAME * 6.0).quads;
+        let cut = quads.iter().find(|q| q.color == [0.0, 0.0, 1.0, 1.0]).unwrap().clip[3];
+        (cut, quads.iter().find(|q| q.color == back.0).map(|q| q.rect[3]))
+    };
+    let (cut, height) = clips(Color::WHITE);
+    assert!(cut > 20.0 && cut < 100.0 && Some(cut) == height, "{cut} and {height:?}");
+    assert!(clips(Color::TRANSPARENT).0 > 1000.0, "without a background there is no box to stay in");
+}
+
+#[test]
+fn a_shrinking_box_never_turns_inside_out() {
+    let (mut ui, gone, _) = with_state(false, |gone| boxed(RED, if gone { 0.0 } else { 300.0 }, 20.0).animate().into_element());
+    gone.set(true);
+    let widths: Vec<_> = film(&mut ui, &mut 0.0, RED).iter().map(|b| b[2]).collect();
+    assert!(widths.iter().all(|w| *w >= 0.0) && widths[3] > 0.0, "{widths:?}");
+}
+
+#[test]
+fn only_the_view_that_asks_is_animated() {
+    let (mut ui, on, _) = with_state(false, |on| {
+        row(boxed(RED, 20.0, 20.0)).align_main(if on { Align::End } else { Align::Start }).width(100.0).animate()
+    });
+    on.set(true);
+    assert_eq!(drawn(&mut ui, 0.0, RED)[0][0], 80.0);
+    assert!(!ui.needs_frame());
+}
+
+#[test]
+fn a_scrolled_row_stays_the_same_view_when_the_data_changes() {
+    let (mut ui, version, _) = with_state(0, |version| list(1000, 50.0, move |i| row((button(format!("b{i}")), text(format!("v{version}"))))).into_element());
+    ui.scroll_by(5.0, 5.0, 1000.0, false);
+    ui.frame(0.0);
+    let id = find(&ui, "b21").id;
+    ui.set_focus(Some(id), false);
+    version.set(1);
+    ui.frame(0.0);
+    assert_eq!((find(&ui, "b21").id, ui.focused()), (id, Some(id)));
+}
+
+#[test]
+fn the_last_frame_of_a_scroll_shows_where_it_ends() {
+    for reduced in [false, true] {
+        let mut ui = screen(scroll(column((0..60).map(|i| button(format!("b{i}"))).collect::<Vec<_>>())));
+        ui.set_reduced_motion(reduced);
+        let mut now = 0.0;
+        for step in 1..4 {
+            ui.scroll_by(5.0, 5.0, 4.0, true);
+            film(&mut ui, &mut now, RED);
+            assert_eq!(find(&ui, "b0").rect.y, -4.0 * step as f32, "reduced: {reduced}");
+        }
+        ui.move_focus(true);
+        film(&mut ui, &mut now, RED);
+        let last = find(&ui, "b59").rect;
+        assert!(last.y > 200.0 && last.y + last.h <= 300.0, "reduced: {reduced}, {last:?}");
+    }
+    let mut ui = screen(list(1000, 50.0, |i| text(format!("row {i}"))));
+    ui.set_reduced_motion(true);
+    ui.pointer_moved(5.0, 5.0);
+    ui.scroll_step(ScrollStep::End);
+    ui.frame(0.0);
+    assert!(!ui.needs_frame());
+    assert_eq!(rows(&ui).last().unwrap(), "row 999", "the rows at the end are built");
+}
+
+fn numbered(rows: Vec<usize>) -> kui_core::Element {
+    list(rows.len(), 50.0, move |i| {
+        let n = rows[i];
+        let color = Color([n as f32 / 200.0, 0.0, 1.0, 1.0]);
+        keyed(n, row((boxed(color, 40.0, 20.0), button(format!("b{n}")))).appear(Motion::slide(30.0, 0.0)))
+    })
+    .into_element()
+}
+
+fn row_opacity(ui: &mut Ui, now: f64, n: usize) -> Vec<f32> {
+    drawn(ui, now, Color([n as f32 / 200.0, 0.0, 1.0, 1.0])).iter().map(|b| b[4]).collect()
+}
+
+#[test]
+fn rows_come_and_go_with_the_data_at_the_end_of_a_list() {
+    let change = |from: Vec<usize>, to: Vec<usize>, scrolled: f32| {
+        let (mut ui, rows, _) = with_state(from, numbered);
+        ui.scroll_by(5.0, 5.0, scrolled, false);
+        ui.frame(0.0);
+        rows.set(to);
+        let mut now = 0.0;
+        for _ in 0..3 {
+            now += FRAME;
+            ui.frame(now);
+        }
+        ui
+    };
+    let now = 3.0 * FRAME;
+    let mut ui = change(vec![1, 2, 3, 4], vec![2, 3, 4], 0.0);
+    assert!(row_opacity(&mut ui, now, 1)[0] < 0.9, "1 goes");
+    assert_eq!(row_opacity(&mut ui, now, 4), [1.0], "4 stays");
+    let mut ui = change(vec![1, 2, 3, 4], vec![1, 2, 3], 0.0);
+    assert!(row_opacity(&mut ui, now, 4)[0] < 0.9, "the last one goes");
+    let mut ui = change(vec![1, 2, 3], vec![1, 2, 3, 9], 0.0);
+    assert!(row_opacity(&mut ui, now, 9)[0] < 0.9, "one added at the end comes");
+    let mut ui = change(vec![1, 2, 3, 4], vec![9, 1, 2, 3, 4], 0.0);
+    assert!(row_opacity(&mut ui, now, 9)[0] < 0.9, "one added at the start comes");
+    assert_eq!(row_opacity(&mut ui, now, 4), [1.0], "4 is drawn once");
+    let mut ui = change((0..100).collect(), (0..100).filter(|n| *n != 96).collect(), 9000.0);
+    assert_eq!(row_opacity(&mut ui, now, 99), [1.0], "the end of a long list");
+
+    let mut ui = change((0..100).collect(), (0..100).filter(|n| !(2..6).contains(n)).collect(), 0.0);
+    assert!(row_opacity(&mut ui, now, 2)[0] < 0.9);
+    assert_eq!(row_opacity(&mut ui, now, 9), [1.0], "a row that moves up into view is there at once");
+    let mut ui = change((0..100).collect(), (150..155).chain(0..100).collect(), 1000.0);
+    assert!((10..30).all(|n| row_opacity(&mut ui, now, n).iter().all(|o| *o == 1.0)), "a row that is pushed out of view does not go");
+    let mut ui = change((0..100).collect(), (5..100).collect(), 1000.0);
+    assert!((10..40).all(|n| row_opacity(&mut ui, now, n).iter().all(|o| *o == 1.0)), "nor one that is pulled out of it");
+}
+
+#[test]
+fn the_last_row_keeps_its_state_when_an_earlier_one_is_removed() {
+    let (mut ui, rows, _) = with_state(vec![1, 2, 3], numbered);
+    let id = find(&ui, "b3").id;
+    ui.set_focus(Some(id), false);
+    rows.set(vec![2, 3]);
+    ui.frame(0.0);
+    assert_eq!((find(&ui, "b3").id, ui.focused()), (id, Some(id)));
+}
+
+#[test]
+fn a_leaving_menu_made_by_a_component_stays_with_its_button() {
+    for wrapped in [false, true] {
+        let (mut ui, open, _) = with_state(true, move |open| {
+            let menu = open.then(|| {
+                let menu = component(|_: &mut Cx| layer("menu", boxed(RED, 30.0, 30.0)).below());
+                if wrapped { themed(Theme::dark(), menu) } else { menu }
+            });
+            column(((!open).then(|| boxed(Color::WHITE, 10.0, 50.0)), column((button("b"), menu)).animate())).into_element()
+        });
+        let mut now = 0.0;
+        film(&mut ui, &mut now, RED);
+        let y = drawn(&mut ui, now, RED)[0][1];
+        open.set(false);
+        now += FRAME;
+        assert_eq!(drawn(&mut ui, now, RED)[0][1], y);
+    }
+}
+
+#[test]
+fn what_comes_back_tells_the_platform_where_it_is() {
+    let (mut ui, shown, _) = with_state(true, |shown| {
+        let inside = move || column((input("long", ""), scroll(column(vec!["x"; 40])).height(100.0)));
+        column(shown.then(|| layer("l", inside()))).into_element()
+    });
+    ui.frame(0.0);
+    let id = |ui: &Ui, role: Role| ui.semantics().into_iter().find(|s| s.role == role).unwrap().id;
+    let (area, field) = (id(&ui, Role::Scroll), id(&ui, Role::Input));
+    ui.set_scroll(area, 300.0);
+    ui.set_editing(field, Editing { text: "x".repeat(80), scroll: 200.0, ..Editing::default() });
+    for now in [1.0, 1.02] {
+        ui.frame(now);
+    }
+    ui.take_scroll_moves();
+    shown.set(false);
+    ui.frame(1.04);
+    shown.set(true);
+    ui.frame(1.06);
+    assert_eq!(ui.take_scroll_moves(), [(area, 300.0)]);
+    ui.set_focus(Some(field), false);
+    let (caret, field) = (ui.caret_rect().unwrap(), find(&ui, "long").rect);
+    assert!(caret.x >= field.x, "a new text field starts at the left: {caret:?} in {field:?}");
 }

@@ -7,13 +7,70 @@ use crate::{
 };
 
 /// Anything that can appear on screen.
-pub trait View {
+pub trait View: Sized {
     fn into_element(self) -> Element;
+
+    /// How much of it and of everything inside it is drawn, from 0 to 1. At 0 it still takes its space and clicks.
+    ///
+    /// Each part is made transparent by itself, so where two overlap, the lower one shows through.
+    fn opacity(self, opacity: f32) -> Element {
+        let mut element = self.into_element();
+        element.look.opacity = opacity;
+        element
+    }
+
+    /// Moves to a new opacity, position, size or background colour instead of jumping to it.
+    ///
+    /// It moves when its place inside its container changes, and goes along at once when the container itself moves or
+    /// the window changes size. Only what is drawn takes time: clicks, layout and screen readers use the new place.
+    fn animate(self) -> Element {
+        let mut element = self.into_element();
+        element.look.animate = true;
+        element
+    }
+
+    /// Comes with `motion` when it is put on screen, and goes with the reverse when it is taken out.
+    ///
+    /// While it goes it takes no space, clicks or keyboard, and screen readers do not see it. Put back before it is
+    /// gone, it turns around. When a container is taken out, what is inside goes with the container's motion. Views
+    /// that take each other's place need their own [`keyed`] names. Rows of a [`list`]
+    /// that come into view, or leave it, because of scrolling or a change to the rows before them do so at once.
+    fn appear(self, motion: Motion) -> Element {
+        let mut element = self.into_element();
+        element.look.appear = Some(motion);
+        element
+    }
+}
+
+/// How a view comes and goes, for [`View::appear`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub(crate) from: [f32; 2],
+}
+
+impl Motion {
+    /// Fades in where it is.
+    pub const fn fade() -> Self {
+        Self::slide(0.0, 0.0)
+    }
+
+    /// Fades in while it moves to its place from `x` to the right of it and `y` below it.
+    pub const fn slide(x: f32, y: f32) -> Self {
+        Self { from: [x, y] }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pub opacity: f32,
+    pub animate: bool,
+    pub appear: Option<Motion>,
 }
 
 /// A description of one piece of the screen, compared with the previous one on each run of its component.
 pub struct Element {
     pub(crate) key: Option<String>,
+    pub(crate) look: Look,
     pub(crate) kind: Kind,
 }
 
@@ -28,6 +85,7 @@ pub(crate) enum Kind {
     List(List),
     Layer(Layer),
     Component(TypeId, Render),
+    Nothing,
 }
 
 impl View for Element {
@@ -37,7 +95,7 @@ impl View for Element {
 }
 
 fn plain(kind: Kind) -> Element {
-    Element { key: None, kind }
+    Element { key: None, look: Look { opacity: 1.0, animate: false, appear: None }, kind }
 }
 
 /// Gives a view a name among its siblings, so its state follows it when the order changes.
@@ -46,6 +104,8 @@ pub fn keyed(key: impl ToString, view: impl View) -> Element {
 }
 
 /// The views inside a container: a view, a tuple, a `Vec`, or an `Option` of these.
+///
+/// A view without a [`keyed`] name is told apart by its place among them. `None` keeps the place of one view.
 pub trait Children {
     fn append_to(self, out: &mut Vec<Element>);
 }
@@ -64,7 +124,10 @@ impl<C: Children> Children for Vec<C> {
 
 impl<C: Children> Children for Option<C> {
     fn append_to(self, out: &mut Vec<Element>) {
-        self.into_iter().for_each(|c| c.append_to(out));
+        match self {
+            Some(children) => children.append_to(out),
+            None => out.push(plain(Kind::Nothing)),
+        }
     }
 }
 
@@ -459,6 +522,12 @@ pub(crate) enum Placement {
     Corner,
 }
 
+impl Placement {
+    pub fn follows_container(self) -> bool {
+        matches!(self, Self::Below | Self::Above)
+    }
+}
+
 /// A view drawn above the rest of the window.
 pub struct Layer {
     pub(crate) label: String,
@@ -469,6 +538,7 @@ pub struct Layer {
 }
 
 /// Draws `view` above the rest of the window, in the middle of it. It takes no space where it is written.
+/// It fades in and out, unless [`appear`](View::appear) gives it another motion.
 /// `label` is what a screen reader calls it.
 pub fn layer(label: impl Into<String>, view: impl View) -> Layer {
     Layer { label: label.into(), child: Some(Box::new(view.into_element())), placement: Placement::Center, modal: false, on_dismiss: None }
@@ -508,7 +578,7 @@ impl Layer {
 
 impl View for Layer {
     fn into_element(self) -> Element {
-        plain(Kind::Layer(self))
+        plain(Kind::Layer(self)).appear(Motion::fade())
     }
 }
 

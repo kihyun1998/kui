@@ -4,11 +4,11 @@ use crate::{
     edit::{Edit, Editor, floor_boundary},
     scene::{ATLAS_SIZE, Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
-    spring::Spring,
+    spring::{Glide, REST_PIXELS, REST_UNIT, Spring, step_all},
     state::{self, Cell, Cx},
     text::{PHASES, ROUNDING_SLACK, Text},
     theme::Theme,
-    view::{self, Align, Axis, Element, Flex, Kind, Placement, Render, View},
+    view::{self, Align, Axis, Element, Flex, Kind, Look, Placement, Render, View},
 };
 
 pub type NodeId = u64;
@@ -74,11 +74,133 @@ impl Semantics {
 struct Node {
     parent: Option<NodeId>,
     key: Option<String>,
+    slot: usize,
+    look: Look,
     content: Content,
     children: Vec<NodeId>,
+    leavers: Vec<NodeId>,
+    leaving: bool,
     rect: Rect,
+    in_surface: [f32; 2],
+    in_container: Option<[f32; 2]>,
     hover: Spring,
     press: Spring,
+    presence: Spring,
+    lag: [Spring; 2],
+    size: Glide<2>,
+    opacity: Glide<1>,
+    premultiplied_fill: Glide<4>,
+}
+
+impl Node {
+    fn wraps(&self) -> bool {
+        matches!(self.content, Content::Component { .. } | Content::Themed(_))
+    }
+
+    fn settle(&mut self, mut spot: Spot, resized: bool, floats: bool) -> Spot {
+        spot.animate |= self.look.animate;
+        let moves = spot.animate && !resized;
+        for d in 0..2 {
+            let by = match self.in_container {
+                _ if floats => 0.0,
+                _ if self.leaving => -spot.moved_back[d],
+                Some(in_container) if moves && (in_container[d] - spot.in_container[d]).abs() > SAME_PLACE => self.in_surface[d] - spot.in_surface[d] - spot.moved_back[d],
+                _ => 0.0,
+            };
+            self.lag[d].value += by;
+            spot.moved_back[d] += by;
+        }
+        self.in_container = Some(spot.in_container);
+        self.in_surface = spot.in_surface;
+        [self.rect.x, self.rect.y] = spot.at;
+        self.size.to([self.rect.w, self.rect.h], moves);
+        self.opacity.to([self.look.opacity], spot.animate);
+        if let Content::Flex(flex) = &self.content {
+            let [r, g, b, a] = flex.background.color(&spot.theme).0;
+            self.premultiplied_fill.to([r * a, g * a, b * a, a], spot.animate);
+        }
+        if let Content::Themed(theme) = &self.content {
+            spot.theme = theme.clone();
+        }
+        spot
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
+        step_all([&mut self.hover, &mut self.press, &mut self.presence], dt, REST_UNIT)
+            | step_all(&mut self.lag, dt, REST_PIXELS)
+            | self.size.step(dt, REST_PIXELS)
+            | self.opacity.step(dt, REST_UNIT)
+            | self.premultiplied_fill.step(dt, REST_UNIT)
+    }
+
+    fn drawn_rect(&self, shift: [f32; 2]) -> Rect {
+        let [w, h] = self.size.drawn().map(|v| v.max(0.0));
+        Rect { x: self.rect.x + shift[0], y: self.rect.y + shift[1], w, h }
+    }
+
+    fn drawn_fill(&self) -> Color {
+        let [r, g, b, a] = self.premultiplied_fill.drawn();
+        if a <= 0.0 { Color::TRANSPARENT } else { Color([r / a, g / a, b / a, a].map(|v| v.clamp(0.0, 1.0))) }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Spot {
+    at: [f32; 2],
+    in_container: [f32; 2],
+    in_surface: [f32; 2],
+    moved_back: [f32; 2],
+    animate: bool,
+    leaving: bool,
+    theme: Rc<Theme>,
+}
+
+struct Inside {
+    at: [f32; 2],
+    scrolled: f64,
+    in_surface: [f32; 2],
+    spot: Spot,
+}
+
+impl Inside {
+    fn new_surface(at: [f32; 2], scrolled: f64, spot: Spot) -> Self {
+        Self { at, scrolled, in_surface: [0.0; 2], spot: Spot { moved_back: [0.0; 2], ..spot } }
+    }
+
+    fn to(&self, x: f32, y: f64) -> Spot {
+        Spot {
+            at: [self.at[0] + x, self.at[1] + (y - self.scrolled) as f32],
+            in_container: [x, y as f32],
+            in_surface: [self.in_surface[0] + x, self.in_surface[1] + y as f32],
+            animate: false,
+            ..self.spot.clone()
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Around {
+    theme: Rc<Theme>,
+    opacity: f32,
+    shift: [f32; 2],
+    slide: [f32; 2],
+}
+
+impl Around {
+    fn and(&self, node: &Node) -> Self {
+        let mut around = self.clone();
+        around.opacity *= node.opacity.drawn()[0].clamp(0.0, 1.0) * node.presence.value.clamp(0.0, 1.0);
+        let from = node.look.appear.map_or([0.0; 2], |motion| motion.from);
+        for (d, from) in from.into_iter().enumerate() {
+            let slide = from * (1.0 - node.presence.value);
+            around.slide[d] += slide;
+            around.shift[d] += slide + node.lag[d].value;
+        }
+        if let Content::Themed(theme) = &node.content {
+            around.theme = theme.clone();
+        }
+        around
+    }
 }
 
 enum Content {
@@ -87,7 +209,7 @@ enum Content {
     Input { view: view::Input, editor: Editor, scroll: f32, native: bool },
     Themed(Rc<Theme>),
     Scroll { view: view::Scroll, scroller: Scroller },
-    List { view: view::List, scroller: Scroller, first: usize, changed: bool },
+    List { view: view::List, scroller: Scroller, rows: Range<usize>, count: usize, changed: bool },
     Layer(view::Layer),
     Component { kind: std::any::TypeId, render: Render, cells: Vec<Cell> },
 }
@@ -140,6 +262,7 @@ const BLINK: f64 = 0.53;
 const SPARE_ROWS: usize = 2;
 const LAYER_GAP: f32 = 6.0;
 const WINDOW_MARGIN: f32 = 8.0;
+const SAME_PLACE: f32 = 0.01;
 const CORNER_MARGIN: f32 = 20.0;
 const BACKDROP: f32 = 0.45;
 
@@ -161,12 +284,15 @@ pub struct Ui {
     caret_since: Option<f64>,
     caret_shown: bool,
     stale: bool,
+    resized: bool,
+    reduced_motion: bool,
     animating: bool,
     pointer: Option<(f32, f32)>,
     /// The scrollbar being dragged, and where in its thumb the pointer holds it.
     dragged: Option<(NodeId, f32)>,
     /// From the lowest to the highest, as of the last layout.
     layers: Vec<NodeId>,
+    drawn_layers: Vec<(NodeId, Option<Around>)>,
     /// The open modal layers, each with what had the keyboard before it.
     modals: Vec<(NodeId, Option<NodeId>)>,
     focus_moved: bool,
@@ -204,21 +330,24 @@ impl Ui {
             caret_since: None,
             caret_shown: false,
             stale: true,
+            resized: false,
+            reduced_motion: false,
             animating: false,
             pointer: None,
             dragged: None,
             layers: Vec::new(),
+            drawn_layers: Vec::new(),
             modals: Vec::new(),
             focus_moved: false,
         };
-        ui.root = ui.mount(root.into_element(), None);
+        ui.root = ui.mount(root.into_element(), None, 0);
         ui
     }
 
     /// Sets the window size in logical pixels and the physical pixels in each.
     pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
         (self.width, self.height, self.scale) = (width, height, scale);
-        self.stale = true;
+        (self.stale, self.resized) = (true, true);
     }
 
     pub fn needs_frame(&self) -> bool {
@@ -236,6 +365,11 @@ impl Ui {
         self.restart_caret();
     }
 
+    /// Tells whether the system asks for reduced motion. Then everything goes straight to where it is going.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+    }
+
     /// Asks for the whole glyph atlas again, for a backend that lost its texture.
     pub fn restore_atlas(&mut self) {
         self.text.mark_all_dirty();
@@ -245,15 +379,21 @@ impl Ui {
     /// Runs changed components, lays out, advances animations to `now` seconds and returns what to draw.
     pub fn frame(&mut self, now: f64) -> Frame<'_> {
         self.run_changed();
+        let dt = match self.last_time {
+            _ if self.reduced_motion => f32::INFINITY,
+            Some(last) => (now - last).clamp(0.0, 0.05) as f32,
+            None => 0.0,
+        };
+        self.animating = self.scroll_on(dt);
         let root = self.root;
         self.measure(root, Room::up_to([self.width, self.height]));
         self.layers.clear();
-        self.place(root, 0.0, 0.0);
+        self.drawn_layers.clear();
+        self.place(root, Spot::default());
         self.follow_modals();
         if let (Some((x, y)), None) = (self.pointer, self.dragged) {
             self.hovered = self.target_at(x, y);
         }
-        let dt = self.last_time.map_or(0.0, |last| (now - last).clamp(0.0, 0.05) as f32);
         self.animate(dt);
         self.last_time = self.animating.then_some(now);
         self.blink(now);
@@ -261,15 +401,15 @@ impl Ui {
         for _attempt in 0..2 {
             let epoch = self.text.atlas_epoch;
             self.scene.clear();
-            self.paint(root, &theme);
-            for id in self.layers.clone() {
-                self.paint_layer(id);
+            self.paint(root, &Around { theme: Rc::default(), opacity: 1.0, shift: [0.0; 2], slide: [0.0; 2] });
+            for i in 0..self.drawn_layers.len() {
+                self.paint_layer(i);
             }
             if epoch == self.text.atlas_epoch {
                 break;
             }
         }
-        self.stale = false;
+        (self.stale, self.resized) = (false, false);
         Frame { quads: &self.scene.quads, background: theme.background, atlas_dirty: self.text.take_dirty(), atlas: &self.text.atlas }
     }
 
@@ -318,11 +458,16 @@ impl Ui {
         depth
     }
 
+    fn live(&self, id: NodeId) -> Option<&Node> {
+        let node = self.nodes.get(&id)?;
+        std::iter::successors(Some(node), |n| self.nodes.get(&n.parent?)).all(|n| !n.leaving).then_some(node)
+    }
+
     fn run_changed(&mut self) {
         let mut scopes: Vec<_> = state::dirty().into_iter().filter(|s| self.nodes.contains_key(s)).collect();
         scopes.sort_by_key(|s| self.depth(*s));
         for scope in scopes {
-            if self.nodes.contains_key(&scope) && state::clear_dirty(scope) {
+            if self.live(scope).is_some() && state::clear_dirty(scope) {
                 self.run(scope);
             }
         }
@@ -337,10 +482,10 @@ impl Ui {
         if let Some(Node { content: Content::Component { cells, .. }, .. }) = self.nodes.get_mut(&id) {
             *cells = cx.cells;
         }
-        self.reconcile(id, vec![element]);
+        self.reconcile(id, 0, vec![element]);
     }
 
-    fn mount(&mut self, element: Element, parent: Option<NodeId>) -> NodeId {
+    fn mount(&mut self, element: Element, parent: Option<NodeId>, slot: usize) -> NodeId {
         let id = next_id();
         let (content, children, runs) = match element.kind {
             Kind::Text(view) => (Content::Text { view, lines: Vec::new() }, Vec::new(), false),
@@ -357,27 +502,39 @@ impl Ui {
                 let child = view.child.take().into_iter().map(|c| *c).collect();
                 (Content::Scroll { view, scroller: Scroller::default() }, child, false)
             }
-            Kind::List(view) => (Content::List { view, scroller: Scroller::default(), first: 0, changed: false }, Vec::new(), false),
+            Kind::List(view) => (Content::List { view, scroller: Scroller::default(), rows: 0..0, count: 0, changed: false }, Vec::new(), false),
             Kind::Layer(mut view) => {
                 let child = view.child.take().into_iter().map(|c| *c).collect();
                 (Content::Layer(view), child, false)
             }
             Kind::Component(kind, render) => (Content::Component { kind, render, cells: Vec::new() }, Vec::new(), true),
+            Kind::Nothing => unreachable!("only `Children` makes these, and `present` takes them out"),
         };
         let node = Node {
             parent,
             key: element.key,
+            slot,
+            look: element.look,
             content,
             children: Vec::new(),
+            leavers: Vec::new(),
+            leaving: false,
             rect: Rect::default(),
+            in_surface: [0.0; 2],
+            in_container: None,
             hover: Spring::default(),
             press: Spring::default(),
+            presence: Spring::new(if element.look.appear.is_some() { 0.0 } else { 1.0 }, 1.0),
+            lag: [Spring::default(); 2],
+            size: Glide::default(),
+            opacity: Glide::default(),
+            premultiplied_fill: Glide::default(),
         };
         self.nodes.insert(id, node);
         if runs {
             self.run(id);
         } else {
-            let children = children.into_iter().map(|c| self.mount(c, Some(id))).collect();
+            let children = present(children, 0).map(|(slot, c)| self.mount(c, Some(id), slot)).collect();
             self.nodes.get_mut(&id).expect("just inserted").children = children;
         }
         id
@@ -385,9 +542,17 @@ impl Ui {
 
     fn unmount(&mut self, id: NodeId) {
         let Some(node) = self.nodes.remove(&id) else { return };
-        for child in node.children {
+        for child in node.children.into_iter().chain(node.leavers) {
             self.unmount(child);
         }
+        self.let_go(id);
+        if let Content::Component { cells, .. } = node.content {
+            state::clear_dirty(id);
+            state::release(cells);
+        }
+    }
+
+    fn let_go(&mut self, id: NodeId) {
         for slot in [&mut self.hovered, &mut self.pressed, &mut self.focused] {
             if *slot == Some(id) {
                 *slot = None;
@@ -395,10 +560,53 @@ impl Ui {
         }
         self.layers.retain(|l| *l != id);
         self.dragged = self.dragged.filter(|(d, _)| *d != id);
-        if let Content::Component { cells, .. } = node.content {
-            state::clear_dirty(id);
-            state::release(cells);
+    }
+
+    fn stands_for(&self, id: NodeId) -> Vec<NodeId> {
+        std::iter::successors(Some(id), |id| self.nodes[id].children.first().filter(|_| self.nodes[id].wraps()).copied()).collect()
+    }
+
+    fn remove(&mut self, id: NodeId) {
+        let going: Vec<_> = self.stands_for(id).into_iter().filter(|n| self.nodes[n].look.appear.is_some()).collect();
+        let Some(parent) = self.nodes[&id].parent.filter(|_| !going.is_empty()) else { return self.unmount(id) };
+        for view in going {
+            self.nodes.get_mut(&view).expect("mounted").presence.target = 0.0;
         }
+        self.nodes.get_mut(&id).expect("mounted").leaving = true;
+        self.nodes.get_mut(&parent).expect("mounted").leavers.push(id);
+        let mut inside = vec![id];
+        while let Some(id) = inside.pop() {
+            self.let_go(id);
+            let node = self.nodes.get_mut(&id).expect("mounted");
+            if let Content::Input { editor, .. } = &mut node.content {
+                editor.finish_composing();
+            }
+            inside.extend(&node.children);
+        }
+    }
+
+    fn turn_around(&mut self, id: NodeId) {
+        self.nodes.get_mut(&id).expect("mounted").leaving = false;
+        for view in self.stands_for(id) {
+            self.nodes.get_mut(&view).expect("mounted").presence.target = 1.0;
+        }
+        self.describe_again(id);
+    }
+
+    fn describe_again(&mut self, id: NodeId) {
+        let node = self.nodes.get_mut(&id).expect("mounted");
+        match &mut node.content {
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => scroller.moved = true,
+            Content::Input { scroll, native: true, .. } => *scroll = 0.0,
+            _ => {}
+        }
+        node.children.clone().into_iter().for_each(|c| self.describe_again(c));
+    }
+
+    fn skip_way_in(&mut self, id: NodeId) {
+        let node = self.nodes.get_mut(&id).expect("mounted");
+        node.presence.value = 1.0;
+        node.children.clone().into_iter().for_each(|c| self.skip_way_in(c));
     }
 
     fn matches(&self, id: NodeId, element: &Element) -> bool {
@@ -414,37 +622,47 @@ impl Ui {
             }
     }
 
-    fn reconcile(&mut self, parent: NodeId, elements: Vec<Element>) {
-        let mut old: Vec<Option<NodeId>> = mem::take(&mut self.nodes.get_mut(&parent).expect("mounted").children).into_iter().map(Some).collect();
+    fn reconcile(&mut self, parent: NodeId, first: usize, elements: Vec<Element>) {
+        let node = self.nodes.get_mut(&parent).expect("mounted");
+        let (children, mut leavers) = (mem::take(&mut node.children), mem::take(&mut node.leavers));
+        let mut old: Vec<_> = children.into_iter().map(|id| (self.nodes[&id].slot, Some(id))).collect();
         let mut children = Vec::with_capacity(elements.len());
-        for (at, element) in elements.into_iter().enumerate() {
+        for (slot, element) in present(elements, first) {
             let found = if element.key.is_some() {
-                old.iter().position(|o| o.is_some_and(|id| self.matches(id, &element)))
+                old.iter().position(|(_, o)| o.is_some_and(|id| self.matches(id, &element)))
             } else {
-                (at < old.len() && old[at].is_some_and(|id| self.matches(id, &element))).then_some(at)
+                old.binary_search_by_key(&slot, |(s, _)| *s).ok().filter(|i| old[*i].1.is_some_and(|id| self.matches(id, &element)))
             };
-            children.push(match found.and_then(|i| old[i].take()) {
+            let returns = || leavers.iter().position(|id| (element.key.is_some() || self.nodes[id].slot == slot) && self.matches(*id, &element));
+            let id = match found.and_then(|i| old[i].1.take()) {
+                Some(id) => Some(id),
+                None => returns().map(|i| leavers.remove(i)).inspect(|id| self.turn_around(*id)),
+            };
+            children.push(match id {
                 Some(id) => {
+                    self.nodes.get_mut(&id).expect("mounted").slot = slot;
                     self.update(id, element);
                     id
                 }
-                None => self.mount(element, Some(parent)),
+                None => self.mount(element, Some(parent), slot),
             });
         }
-        for id in old.into_iter().flatten() {
-            self.unmount(id);
+        let node = self.nodes.get_mut(&parent).expect("mounted");
+        (node.children, node.leavers) = (children, leavers);
+        for id in old.into_iter().filter_map(|(_, id)| id) {
+            self.remove(id);
         }
-        self.nodes.get_mut(&parent).expect("mounted").children = children;
     }
 
     fn update(&mut self, id: NodeId, element: Element) {
         let node = self.nodes.get_mut(&id).expect("mounted");
+        node.look = element.look;
         match (&mut node.content, element.kind) {
             (Content::Text { view, .. }, Kind::Text(new)) => *view = new,
             (Content::Flex(flex), Kind::Flex(mut new)) => {
                 let children = mem::take(&mut new.children);
                 *flex = new;
-                self.reconcile(id, children);
+                self.reconcile(id, 0, children);
             }
             (Content::Input { view, editor, .. }, Kind::Input(new)) => {
                 if new.on_change.is_none() && new.value != view.value {
@@ -454,18 +672,18 @@ impl Ui {
             }
             (Content::Themed(theme), Kind::Themed(new, child)) => {
                 *theme = new;
-                self.reconcile(id, vec![*child]);
+                self.reconcile(id, 0, vec![*child]);
             }
             (Content::Scroll { view, .. }, Kind::Scroll(mut new)) => {
                 let child = new.child.take().into_iter().map(|c| *c).collect();
                 *view = new;
-                self.reconcile(id, child);
+                self.reconcile(id, 0, child);
             }
             (Content::List { view, changed, .. }, Kind::List(new)) => (*view, *changed) = (new, true),
             (Content::Layer(layer), Kind::Layer(mut new)) => {
                 let child = new.child.take().into_iter().map(|c| *c).collect();
                 *layer = new;
-                self.reconcile(id, child);
+                self.reconcile(id, 0, child);
             }
             (Content::Component { render, .. }, Kind::Component(_, new)) => {
                 *render = new;
@@ -481,7 +699,7 @@ impl Ui {
         let node = &self.nodes[&id];
         match node.content {
             Content::Layer(_) => true,
-            Content::Component { .. } | Content::Themed(_) => !node.children.is_empty() && node.children.iter().all(|c| self.floats(*c)),
+            _ if node.wraps() => !node.children.is_empty() && node.children.iter().all(|c| self.floats(*c)),
             _ => false,
         }
     }
@@ -514,7 +732,7 @@ impl Ui {
     fn measure_list(&mut self, id: NodeId, room: Room) -> [f32; 2] {
         let (max_w, window) = (room.most[0], self.height);
         let children = self.nodes[&id].children.clone();
-        let Some(Node { content: Content::List { view, scroller, first, changed }, .. }) = self.nodes.get_mut(&id) else { return [0.0; 2] };
+        let Some(Node { content: Content::List { view, scroller, rows: built, count: built_of, changed }, .. }) = self.nodes.get_mut(&id) else { return [0.0; 2] };
         let (step, total) = (f64::from(view.row_height), f64::from(view.row_height) * view.count as f64);
         let height = room.scrolling_height(view.height, window, total as f32);
         if room.size_only {
@@ -523,13 +741,28 @@ impl Ui {
         scroller.fit(height, total);
         let top = (scroller.state.offset / step) as usize;
         let rows = top.saturating_sub(SPARE_ROWS)..(top + (f64::from(height) / step).ceil() as usize + 1 + SPARE_ROWS).min(view.count);
-        let (old, row, row_height) = (*first..*first + children.len(), view.row.clone(), view.row_height);
-        let changed = mem::take(changed);
-        *first = rows.start;
-        if changed || rows != old {
+        let (row, row_height, count) = (view.row.clone(), view.row_height, view.count);
+        let (old, old_count) = (mem::replace(built, rows.clone()), mem::replace(built_of, count));
+        if mem::take(changed) {
+            self.reconcile(id, rows.start, rows.clone().map(|i| row(i)).collect());
+            let now = self.nodes[&id].children.clone();
+            for i in at_hidden_ends(&now, |c| !children.contains(c), old.start > 0, old.end < old_count) {
+                self.skip_way_in(now[i]);
+            }
+            for i in at_hidden_ends(&children, |c| !now.contains(c), rows.start > 0, rows.end < count) {
+                self.nodes.get_mut(&id).expect("mounted").leavers.retain(|l| *l != children[i]);
+                self.unmount(children[i]);
+            }
+        } else if rows != old {
             let mut next = Vec::with_capacity(rows.len());
             for i in rows.clone() {
-                next.push(if old.contains(&i) { children[i - old.start] } else { self.mount(row(i), Some(id)) });
+                if old.contains(&i) {
+                    next.push(children[i - old.start]);
+                } else {
+                    let row = self.mount(row(i), Some(id), i);
+                    self.skip_way_in(row);
+                    next.push(row);
+                }
             }
             for (i, child) in old.zip(children) {
                 if !rows.contains(&i) {
@@ -537,9 +770,6 @@ impl Ui {
                 }
             }
             self.nodes.get_mut(&id).expect("mounted").children = next;
-            if changed {
-                self.reconcile(id, rows.map(|i| row(i)).collect());
-            }
         }
         for child in self.nodes[&id].children.clone() {
             self.measure(child, Room::up_to([max_w, row_height]));
@@ -676,56 +906,67 @@ impl Ui {
         size
     }
 
-    fn place(&mut self, id: NodeId, x: f32, y: f32) {
+    fn place(&mut self, id: NodeId, spot: Spot) {
+        let (resized, floats) = (self.resized, self.floats(id));
         let node = self.nodes.get_mut(&id).expect("mounted");
-        (node.rect.x, node.rect.y) = (x, y);
-        let (rect, children) = (node.rect, node.children.clone());
-        let flex = match &node.content {
+        let spot = node.settle(spot, resized, floats);
+        if let Content::Layer(_) = &node.content {
+            return self.place_layer(id, spot);
+        }
+        let (rect, children, wraps, scroller) = (node.rect, node.children.clone(), node.wraps(), self.scroller(id));
+        let inside = match scroller {
+            Some(scroller) => Inside::new_surface(spot.at, scroller.snapped(self.scale), spot),
+            None => Inside { at: spot.at, scrolled: 0.0, in_surface: spot.in_surface, spot },
+        };
+        self.place_leavers(id, &inside);
+        let flex = match &self.nodes[&id].content {
             Content::Flex(flex) => flex,
-            Content::Scroll { scroller, .. } => {
-                let up = scroller.snapped(self.scale) as f32;
-                children.into_iter().for_each(|c| self.place(c, x, y - up));
-                return;
-            }
-            Content::List { view, scroller, first, .. } => {
-                let (up, first, step) = (scroller.snapped(self.scale), *first, f64::from(view.row_height));
+            Content::List { view, rows, .. } => {
+                let (first, step) = (rows.start, f64::from(view.row_height));
                 for (i, child) in children.into_iter().enumerate() {
-                    self.place(child, x, y + ((first + i) as f64 * step - up) as f32);
+                    self.place(child, inside.to(0.0, (first + i) as f64 * step));
                 }
                 return;
             }
-            Content::Layer(_) => return self.place_layer(id),
             _ => {
-                children.into_iter().for_each(|c| self.place(c, x, y));
+                let spot = if wraps { inside.spot } else { inside.to(0.0, 0.0) };
+                children.into_iter().for_each(|c| self.place(c, spot.clone()));
                 return;
             }
         };
-        let (axis, gap, main, cross, [px, py]) = (flex.axis, flex.gap, flex.main, flex.cross, flex.padding);
-        let inner = rect.inset(px, py);
+        let (axis, gap, align, padding) = (flex.axis, flex.gap, [flex.main, flex.cross], flex.padding);
+        let (main, cross) = (axis as usize, 1 - axis as usize);
+        let room = [rect.w - 2.0 * padding[0], rect.h - 2.0 * padding[1]];
         let (floating, children): (Vec<_>, Vec<_>) = children.into_iter().partition(|c| self.floats(*c));
         let offset = |align: Align, space: f32| match align {
             Align::Start => 0.0,
             Align::Center => space / 2.0,
             Align::End => space,
         };
-        let sizes: Vec<_> = children.iter().map(|c| (self.nodes[c].rect.w, self.nodes[c].rect.h)).collect();
-        let used = sizes.iter().map(|s| if axis == Axis::Row { s.0 } else { s.1 }).sum::<f32>() + gap * children.len().saturating_sub(1) as f32;
-        let mut at = offset(main, if axis == Axis::Row { inner.w } else { inner.h } - used);
-        for (child, (w, h)) in children.into_iter().zip(sizes) {
-            match axis {
-                Axis::Row => self.place(child, inner.x + at, inner.y + offset(cross, inner.h - h)),
-                Axis::Column => self.place(child, inner.x + offset(cross, inner.w - w), inner.y + at),
-            }
-            at += gap + if axis == Axis::Row { w } else { h };
+        let sizes: Vec<_> = children.iter().map(|c| [self.nodes[c].rect.w, self.nodes[c].rect.h]).collect();
+        let used = sizes.iter().map(|s| s[main]).sum::<f32>() + gap * children.len().saturating_sub(1) as f32;
+        let mut at = padding[main] + offset(align[0], room[main] - used);
+        for (child, size) in children.into_iter().zip(sizes) {
+            let mut to = [at; 2];
+            to[cross] = padding[cross] + offset(align[1], room[cross] - size[cross]);
+            self.place(child, inside.to(to[0], f64::from(to[1])));
+            at += gap + size[main];
         }
-        floating.into_iter().for_each(|c| self.place(c, x, y));
+        floating.into_iter().for_each(|c| self.place(c, inside.to(0.0, 0.0)));
+    }
+
+    fn place_leavers(&mut self, id: NodeId, inside: &Inside) {
+        for leaver in self.nodes[&id].leavers.clone() {
+            let [x, y] = self.nodes[&leaver].in_surface;
+            self.place(leaver, Spot { leaving: true, ..inside.to(x - inside.in_surface[0], f64::from(y - inside.in_surface[1])) });
+        }
     }
 
     /// The nearest container around a layer that is more than a component.
     fn anchor(&self, id: NodeId) -> Rect {
         let mut parent = self.nodes[&id].parent;
         while let Some(node) = parent.map(|p| &self.nodes[&p]) {
-            if !matches!(node.content, Content::Component { .. } | Content::Themed(_)) || node.parent.is_none() {
+            if !node.wraps() || node.parent.is_none() {
                 return node.rect;
             }
             parent = node.parent;
@@ -733,10 +974,11 @@ impl Ui {
         Rect { w: self.width, h: self.height, ..Rect::default() }
     }
 
-    fn place_layer(&mut self, id: NodeId) {
+    fn place_layer(&mut self, id: NodeId, spot: Spot) {
         let anchor = self.anchor(id);
         let node = &self.nodes[&id];
         let (Content::Layer(layer), Some(child)) = (&node.content, node.children.first().copied()) else { return };
+        let follows = layer.placement.follows_container();
         let Rect { w, h, .. } = self.nodes[&child].rect;
         let (over, under) = (anchor.y - LAYER_GAP - h, anchor.y + anchor.h + LAYER_GAP);
         let fits_over = over >= WINDOW_MARGIN;
@@ -750,8 +992,14 @@ impl Ui {
         let keep = |at: f32, size: f32, all: f32| at.min(all - WINDOW_MARGIN - size).max(WINDOW_MARGIN);
         let (x, y) = (keep(x, w, self.width), keep(y, h, self.height));
         self.nodes.get_mut(&id).expect("mounted").rect = Rect { x, y, w, h };
-        self.layers.push(id);
-        self.place(child, x, y);
+        if !spot.leaving {
+            self.layers.push(id);
+        }
+        self.drawn_layers.push((id, None));
+        let at = if follows { [anchor.x, anchor.y] } else { [0.0; 2] };
+        let inside = Inside::new_surface(at, 0.0, spot);
+        self.place_leavers(id, &inside);
+        self.place(child, Spot { animate: inside.spot.animate, ..inside.to(x - at[0], f64::from(y - at[1])) });
     }
 
     fn is_modal(&self, id: NodeId) -> bool {
@@ -786,34 +1034,56 @@ impl Ui {
         mem::take(&mut self.focus_moved).then_some(self.focused)
     }
 
+    fn scroll_on(&mut self, dt: f32) -> bool {
+        let step = |node: &mut Node| match &mut node.content {
+            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => scroller.animate(dt),
+            _ => false,
+        };
+        self.nodes.values_mut().fold(false, |moving, n| moving | step(n))
+    }
+
     fn animate(&mut self, dt: f32) {
-        self.animating = false;
         for (id, node) in &mut self.nodes {
             node.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
             let pressed = match node.content {
                 Content::Input { .. } => self.focused == Some(*id),
-                Content::Layer(_) => true,
                 _ => self.pressed == Some(*id) && self.hovered == Some(*id),
             };
-            if let Content::Scroll { scroller, .. } | Content::List { scroller, .. } = &mut node.content {
-                self.animating |= scroller.animate(dt);
-            }
             node.press.target = f32::from(u8::from(pressed));
-            self.animating |= node.hover.step(dt);
-            self.animating |= node.press.step(dt);
+            self.animating |= node.step(dt);
+        }
+        self.drop_faded();
+    }
+
+    fn drop_faded(&mut self) {
+        let faded = |id: &NodeId| self.stands_for(*id).iter().map(|n| self.nodes[n].presence).any(|p| p.target == 0.0 && p.value <= 0.0);
+        let faded: Vec<_> = self.nodes.iter().filter(|(_, n)| n.leaving).map(|(id, _)| *id).filter(faded).collect();
+        for id in faded {
+            if let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) {
+                self.nodes.get_mut(&parent).expect("mounted").leavers.retain(|g| *g != id);
+                self.unmount(id);
+            }
         }
     }
 
-    fn paint(&mut self, id: NodeId, theme: &Rc<Theme>) {
+    fn paint(&mut self, id: NodeId, around: &Around) {
         let node = &self.nodes[&id];
-        let (rect, hover, press) = (node.rect, node.hover.value, node.press.value);
-        let mut inner = theme.clone();
+        if let Content::Layer(_) = node.content {
+            self.drawn_layers.iter_mut().filter(|(l, _)| *l == id).for_each(|(_, a)| *a = Some(around.clone()));
+            return;
+        }
+        let inner = around.and(node);
+        if inner.opacity <= 0.0 {
+            return;
+        }
+        self.scene.opacity = inner.opacity;
+        let theme = &inner.theme;
+        let rect = node.drawn_rect(inner.shift);
+        let (hover, press) = (node.hover.value, node.press.value);
         let mut clip = None;
         match &node.content {
-            Content::Component { .. } => {}
-            Content::Layer(_) => return,
+            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) => {}
             Content::Scroll { .. } | Content::List { .. } => clip = Some(self.scene.narrow(snap(rect, self.scale))),
-            Content::Themed(own) => inner = own.clone(),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
                 let ink = view.color.color(theme);
@@ -825,9 +1095,9 @@ impl Ui {
                     paint_line(&mut self.text, &mut self.scene, self.scale, line, view.size, ink, rect.x, rect.y + step * (i as f32 + 0.5));
                 }
             }
-            Content::Input { .. } => self.paint_input(id, theme),
+            Content::Input { .. } => self.paint_input(id, rect, theme),
             Content::Flex(flex) => {
-                let (radius, mut fill) = (flex.radius.size(theme), flex.background.color(theme));
+                let (radius, mut fill) = (flex.radius.size(theme), node.drawn_fill());
                 let mut body = snap(rect, self.scale);
                 if flex.press.is_some() {
                     if self.focused == Some(id) && self.focus_ring {
@@ -843,12 +1113,14 @@ impl Ui {
                 } else if fill.0[3] > 0.0 {
                     self.scene.rect(body, radius, fill);
                 }
+                if node.size.is_moving() && (flex.border.is_some() || fill.0[3] > 0.0) {
+                    clip = Some(self.scene.narrow(snap(rect, self.scale)));
+                }
             }
         }
-        for child in self.nodes[&id].children.clone() {
-            self.paint(child, &inner);
-        }
+        self.paint_inside(id, &inner);
         let Some(clip) = clip else { return };
+        self.scene.opacity = inner.opacity;
         if let Some(thumb) = self.scroller(id).and_then(|s| s.thumb(rect)) {
             let held = self.dragged.is_some_and(|(d, _)| d == id) || self.pointer.is_some_and(|(x, y)| bar_strip(rect).contains(x, y));
             self.scene.rect(snap(thumb, self.scale), thumb.w / 2.0, theme.muted.alpha(if held { 0.7 } else { 0.4 }));
@@ -856,23 +1128,24 @@ impl Ui {
         self.scene.clip = clip;
     }
 
-    fn paint_layer(&mut self, id: NodeId) {
-        let mut theme = None;
-        let mut above = self.nodes[&id].parent;
-        while let (None, Some(node)) = (&theme, above.map(|p| &self.nodes[&p])) {
-            if let Content::Themed(own) = &node.content {
-                theme = Some(own.clone());
-            }
-            above = node.parent;
+    fn paint_inside(&mut self, id: NodeId, inner: &Around) {
+        let node = &self.nodes[&id];
+        for child in node.leavers.iter().chain(&node.children).copied().collect::<Vec<_>>() {
+            self.paint(child, inner);
         }
-        let theme = theme.unwrap_or_default();
-        self.scene.begin_layer(self.nodes[&id].press.value.clamp(0.0, 1.0));
+    }
+
+    fn paint_layer(&mut self, i: usize) {
+        let (id, Some(around)) = &self.drawn_layers[i] else { return };
+        let id = *id;
+        let Content::Layer(layer) = &self.nodes[&id].content else { return };
+        let shift = if layer.placement.follows_container() { around.shift } else { around.slide };
+        let inner = Around { shift, ..around.clone() }.and(&self.nodes[&id]);
+        self.scene.begin_layer(inner.opacity);
         if self.is_modal(id) {
-            self.scene.rect(self.window(), 0.0, theme.shadow.alpha(BACKDROP));
+            self.scene.rect(self.window(), 0.0, inner.theme.shadow.alpha(BACKDROP));
         }
-        for child in self.nodes[&id].children.clone() {
-            self.paint(child, &theme);
-        }
+        self.paint_inside(id, &inner);
         self.scene.begin_layer(1.0);
     }
 
@@ -1014,10 +1287,10 @@ impl Ui {
         false
     }
 
-    fn paint_input(&mut self, id: NodeId, theme: &Theme) {
+    fn paint_input(&mut self, id: NodeId, rect: Rect, theme: &Theme) {
         let node = &self.nodes[&id];
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
-        let (body, focus, radius) = (snap(node.rect, self.scale), node.press.value, theme.control_radius);
+        let (body, focus, radius) = (snap(rect, self.scale), node.press.value, theme.control_radius);
         if focus > 0.0 {
             let ring = 3.0 * focus;
             self.scene.rect(body.inset(-ring, -ring), radius + ring, theme.accent.alpha(0.28 * focus.min(1.0)));
@@ -1128,7 +1401,7 @@ impl Ui {
 
     /// Runs a button's click action.
     pub fn activate(&mut self, id: NodeId) {
-        let Some(Node { content: Content::Flex(Flex { press: Some(press), .. }), .. }) = self.nodes.get(&id) else { return };
+        let Some(Node { content: Content::Flex(Flex { press: Some(press), .. }), .. }) = self.live(id) else { return };
         if let Some(action) = press.on_click.clone() {
             action();
         }
@@ -1140,7 +1413,7 @@ impl Ui {
 
     /// Moves the keyboard to a button or an input, or to nothing. `ring` marks a button that was reached from the keyboard.
     pub fn set_focus(&mut self, id: Option<NodeId>, ring: bool) {
-        let id = id.filter(|id| self.nodes.get(id).is_some_and(is_focusable));
+        let id = id.filter(|id| self.live(*id).is_some_and(is_focusable));
         if id != self.focused {
             self.finish_composing();
         }
@@ -1243,7 +1516,7 @@ impl Ui {
 
     /// Runs an input's submit action, unless a syllable is being composed.
     pub fn submit(&mut self, id: NodeId) {
-        let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.nodes.get(&id) else { return };
+        let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.live(id) else { return };
         if let (Some(action), None) = (view.on_submit.clone(), &editor.composing) {
             action();
         }
@@ -1251,6 +1524,9 @@ impl Ui {
 
     /// Takes over what a platform's own text field holds. The field then decides the selection and scrolling.
     pub fn set_editing(&mut self, id: NodeId, new: Editing) {
+        if self.live(id).is_none() {
+            return;
+        }
         if let Some(Node { content: Content::Input { scroll, native, .. }, .. }) = self.nodes.get_mut(&id) {
             (*scroll, *native) = (new.scroll, true);
         }
@@ -1339,6 +1615,16 @@ impl Drop for Ui {
     fn drop(&mut self) {
         self.unmount(self.root);
     }
+}
+
+fn present(elements: Vec<Element>, first: usize) -> impl Iterator<Item = (usize, Element)> {
+    elements.into_iter().enumerate().filter(|(_, e)| !matches!(e.kind, Kind::Nothing)).map(move |(i, e)| (first + i, e))
+}
+
+fn at_hidden_ends(rows: &[NodeId], picked: impl Fn(&NodeId) -> bool, above: bool, below: bool) -> Vec<usize> {
+    let start = if above { rows.iter().take_while(|r| picked(r)).count() } else { 0 };
+    let end = if below { rows.iter().rev().take_while(|r| picked(r)).count() } else { 0 };
+    (0..rows.len()).filter(|i| *i < start || *i >= rows.len() - end).collect()
 }
 
 fn is_button(node: &Node) -> bool {

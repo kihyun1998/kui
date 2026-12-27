@@ -40,10 +40,11 @@ pub fn run() {
     let begin = Instant::now();
     let mut drawn: Vec<Instant> = Vec::new();
     run_watched(crate::list::ui(), "kui check".into(), (560.0, 640.0), move |moment, ui, _| {
-        if moment == Moment::Drawn {
+        let is_drawn = matches!(moment, Moment::Drawn(_));
+        if is_drawn {
             drawn.push(Instant::now());
         }
-        if moment == Moment::Drawn || drawn.is_empty() {
+        if is_drawn || drawn.is_empty() {
             let down = (drawn.len() / TURN).is_multiple_of(2);
             ui.scroll_by(250.0, 350.0, if down { 100.0 } else { -100.0 }, false);
         }

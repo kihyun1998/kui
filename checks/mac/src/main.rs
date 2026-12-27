@@ -5,9 +5,17 @@
 #[path = "../../../examples/list/src/main.rs"]
 mod example_list;
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../../examples/motion/src/main.rs"]
+mod example_motion;
+#[cfg(target_os = "macos")]
 mod hand;
 #[cfg(target_os = "macos")]
 mod list;
+#[cfg(target_os = "macos")]
+mod motion;
+#[cfg(target_os = "macos")]
+mod script;
 #[cfg(target_os = "macos")]
 mod scroll;
 
@@ -15,9 +23,10 @@ mod scroll;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("list") => list::run(),
+        Some("motion") => motion::run(),
         Some("scroll") => scroll::run(),
         _ => {
-            eprintln!("usage: cargo check-mac <list|scroll>");
+            eprintln!("usage: cargo check-mac <list|motion|scroll>");
             std::process::exit(2);
         }
     }

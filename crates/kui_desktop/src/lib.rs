@@ -2,6 +2,7 @@
 
 mod gpu;
 mod keys;
+mod motion;
 
 use std::{
     sync::Arc,
@@ -21,16 +22,19 @@ use winit::{
     window::{CursorIcon, Window, WindowId},
 };
 
-struct Wake;
+enum Event {
+    StateChanged,
+    MotionSettingChanged,
+}
 
 /// When [`run_watched`] calls its watcher.
 #[cfg(feature = "watch")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moment {
+#[derive(Clone, Copy)]
+pub enum Moment<'a> {
     /// The window waits for events. This comes at least every 8 milliseconds.
     Waiting,
-    /// A frame was drawn.
-    Drawn,
+    /// A frame was drawn, from these shapes.
+    Drawn(&'a [kui_core::Quad]),
 }
 
 #[cfg(feature = "watch")]
@@ -65,11 +69,15 @@ pub fn run_watched(ui: Ui, title: String, size: (f32, f32), watcher: impl FnMut(
 }
 
 fn start(mut runner: Runner) {
-    let events = EventLoop::<Wake>::with_user_event().build().expect("a desktop session to open a window in");
-    let proxy = events.create_proxy();
+    let events = EventLoop::<Event>::with_user_event().build().expect("a desktop session to open a window in");
+    let (state, setting) = (events.create_proxy(), events.create_proxy());
     on_wake(move || {
-        let _ = proxy.send_event(Wake);
+        let _ = state.send_event(Event::StateChanged);
     });
+    motion::on_change(move || {
+        let _ = setting.send_event(Event::MotionSettingChanged);
+    });
+    runner.ui.set_reduced_motion(motion::is_reduced());
     events.run_app(&mut runner).expect("the event loop ends normally");
 }
 
@@ -108,6 +116,8 @@ impl Runner {
     fn draw(&mut self) {
         let Some((window, gpu)) = &mut self.window else { return };
         let frame = self.ui.frame(self.start.elapsed().as_secs_f64());
+        #[cfg(feature = "watch")]
+        let quads = frame.quads.to_vec();
         window.pre_present_notify();
         if !gpu.draw(&frame) {
             window.request_redraw();
@@ -117,7 +127,7 @@ impl Runner {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
         #[cfg(feature = "watch")]
-        self.watch(Moment::Drawn);
+        self.watch(Moment::Drawn(&quads));
     }
 
     /// Runs `change`, and drops what the input method still holds if that ended a composition.
@@ -189,7 +199,7 @@ impl Runner {
     }
 }
 
-impl ApplicationHandler<Wake> for Runner {
+impl ApplicationHandler<Event> for Runner {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -201,7 +211,12 @@ impl ApplicationHandler<Wake> for Runner {
         self.resize();
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, Wake: Wake) {}
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::StateChanged => {}
+            Event::MotionSettingChanged => self.ui.set_reduced_motion(motion::is_reduced()),
+        }
+    }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let (x, y) = self.pointer;

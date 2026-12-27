@@ -1,36 +1,26 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kui_core::{Role, Ui, component};
-use kui_desktop::{Moment, run_watched};
 
-use crate::hand::{ENTER, ESCAPE, Glide, Hand, TAB};
+use crate::{
+    hand::{ENTER, ESCAPE, Glide, TAB},
+    script::{FRAME, SETTLE, Step, play},
+};
 
-const FRAME: Duration = Duration::from_millis(16);
-const SETTLE: Duration = Duration::from_millis(300);
 const LIST: (f32, f32) = (250.0, 350.0);
 const ROW_PADDING: f32 = 12.0;
 const SWIPES: usize = 10;
 const GLIDES: usize = 40;
 
-type Step = Box<dyn FnOnce(&Hand, &mut Seen)>;
-
 #[derive(Default)]
-struct Seen {
-    failed: usize,
+struct Kept {
     offset: f64,
     button: Option<u64>,
 }
 
-impl Seen {
-    fn ok(&mut self, name: &str, good: bool) {
-        println!("{} list: {name}", if good { "ok  " } else { "FAIL" });
-        self.failed += usize::from(!good);
-    }
-}
-
-fn steps() -> Vec<(Duration, Step)> {
-    let mut steps: Vec<(Duration, Step)> = Vec::new();
-    let mut then = |wait: Duration, step: Step| steps.push((wait, step));
+fn steps() -> Vec<(Duration, Step<Kept>)> {
+    let mut steps: Vec<(Duration, Step<Kept>)> = Vec::new();
+    let mut then = |wait: Duration, step: Step<Kept>| steps.push((wait, step));
     then(FRAME, Box::new(|h, s| {
         let list = h.screen.iter().find(|s| s.role == Role::Scroll).expect("a list is on screen").rect;
         let ends = h.screen.iter().filter(|s| s.role == Role::Button && s.label == "지우기").map(|b| b.rect.x + b.rect.w);
@@ -111,20 +101,5 @@ pub fn ui() -> Ui {
 }
 
 pub fn run() {
-    let mut steps = steps().into_iter();
-    let mut seen = Seen::default();
-    let mut next = Instant::now() + Duration::from_millis(1500);
-    let mut waiting = steps.next();
-    run_watched(ui(), "kui check".into(), (560.0, 640.0), move |moment, ui, window| {
-        if moment != Moment::Waiting || Instant::now() < next {
-            return;
-        }
-        let Some((_, step)) = waiting.take() else {
-            println!("{}", if seen.failed == 0 { "all passed".to_string() } else { format!("{} failed", seen.failed) });
-            std::process::exit(i32::from(seen.failed > 0));
-        };
-        step(&Hand::new(ui, window), &mut seen);
-        waiting = steps.next();
-        next = Instant::now() + waiting.as_ref().map_or(SETTLE, |(wait, _)| *wait);
-    });
+    play("list", ui(), steps(), Kept::default(), |_, _, _| {});
 }

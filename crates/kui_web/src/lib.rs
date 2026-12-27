@@ -75,6 +75,11 @@ extern "C" fn kui_resize(width: f32, height: f32, scale: f32) {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn kui_reduce_motion(reduced: u32) {
+    with_ui(|p| p.ui.set_reduced_motion(reduced != 0));
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn kui_restore() {
     with_ui(|p| p.ui.restore_atlas());
 }

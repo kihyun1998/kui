@@ -3,7 +3,7 @@
 kui is a free, open source Rust UI framework with a component library in the spirit of [uiarc](https://github.com/kuratlielia/uiarc). The first priority is a smooth screen. The final name is chosen before the first release, because `kui` is taken on crates.io.
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
-2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space. Left: public spring animation, desktop accessibility.
+2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go. Left: desktop accessibility.
 3. **The first 12 components:** Button, Text, Input, Checkbox, Switch, Card, Tabs, Dialog, Dropdown menu, Tooltip, Toast, long list.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
@@ -18,7 +18,10 @@ Mobile and embedded Linux come after the first release.
 - Text fields have no undo, no double-click selection and no right-click menu on the desktop.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
 - Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find and screen readers only reach the rows in view.
-- Layers fade in but disappear at once. Tooltips also need a hover event, which apps cannot get yet.
+- Tooltips need a hover event, which apps cannot get yet.
+- Animation covers opacity, position, size and background colour. Text and border colours still jump, and the spring cannot be tuned.
+- A view that is partly transparent lets its overlapping parts show through each other, so a bordered box looks slightly tinted while it fades.
+- Reduced motion follows the system on macOS and the web only.
 - Scrolling is vertical only, and does not stretch past the end on macOS.
 
 ## Measurements

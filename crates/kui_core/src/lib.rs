@@ -17,6 +17,6 @@ pub use state::{Cx, State, on_wake};
 pub use theme::{Paint, Radius, Theme, Token};
 pub use ui::{Cursor, Editing, NodeId, Role, Semantics, Ui};
 pub use view::{
-    Align, Button, Children, Component, Element, Flex, Input, Layer, List, Scroll, Text, View, button, column, component, input, keyed, layer, list, row, scroll, text,
+    Align, Button, Children, Component, Element, Flex, Input, Layer, List, Motion, Scroll, Text, View, button, column, component, input, keyed, layer, list, row, scroll, text,
     themed,
 };
