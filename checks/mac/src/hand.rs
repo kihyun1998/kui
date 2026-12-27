@@ -77,10 +77,13 @@ impl<'a> Hand<'a> {
         }
     }
 
+    pub fn buttons<'b>(&'b self, label: &'b str) -> impl Iterator<Item = &'b Semantics> {
+        self.screen.iter().filter(move |s| s.role == Role::Button && s.label == label)
+    }
+
     /// Clicks the `n`th button with this label, counted from 0.
     pub fn press(&self, label: &str, n: usize) {
-        let button = self.screen.iter().filter(|s| s.role == Role::Button && s.label == label).nth(n);
-        let r = button.unwrap_or_else(|| panic!("button {n} called {label} is on screen")).rect;
+        let r = self.buttons(label).nth(n).unwrap_or_else(|| panic!("button {n} called {label} is on screen")).rect;
         self.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
     }
 
@@ -125,8 +128,13 @@ impl<'a> Hand<'a> {
         self.screen.iter().any(|s| s.role == role)
     }
 
+    /// The first scrolling area on screen.
+    pub fn scroll_area(&self) -> &Semantics {
+        self.screen.iter().find(|s| s.role == Role::Scroll).expect("a scrolling area is on screen")
+    }
+
     pub fn offset(&self) -> f64 {
-        self.screen.iter().find(|s| s.role == Role::Scroll).expect("a scrolling area is on screen").scroll.offset
+        self.scroll_area().scroll.offset
     }
 
     pub fn focused(&self) -> Option<&Semantics> {

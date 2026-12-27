@@ -856,7 +856,6 @@ impl Ui {
 
     fn measure(&mut self, id: NodeId, room: Room) -> [f32; 2] {
         let max_w = room.most[0];
-        let children = self.nodes[&id].children.clone();
         let node = self.nodes.get_mut(&id).expect("mounted");
         let size = match &mut node.content {
             Content::Text { view, lines } => {
@@ -878,12 +877,12 @@ impl Ui {
                 size
             }
             Content::Component { .. } | Content::Themed(_) => {
-                children.iter().map(|c| self.measure(*c, room)).fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
+                node.children.clone().into_iter().map(|c| self.measure(c, room)).fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
             }
             Content::Scroll { view, .. } => {
                 let set = view.height;
                 let inside = Room { most: [max_w, f32::INFINITY], exact: [room.exact[0], false], ..room };
-                let [w, h] = children.first().map_or([0.0; 2], |c| self.measure(*c, inside));
+                let [w, h] = node.children.first().copied().map_or([0.0; 2], |c| self.measure(c, inside));
                 let height = room.scrolling_height(set, self.height, h);
                 if let (false, Some(scroller)) = (room.size_only, self.scroller_mut(id)) {
                     scroller.fit(height, f64::from(h));
@@ -894,8 +893,8 @@ impl Ui {
             Content::Layer(_) if room.size_only => [0.0; 2],
             Content::Layer(_) => {
                 let room = Room::up_to([self.width, self.height].map(|all| (all - 2.0 * WINDOW_MARGIN).max(0.0)));
-                children.iter().for_each(|c| {
-                    self.measure(*c, room);
+                node.children.clone().into_iter().for_each(|c| {
+                    self.measure(c, room);
                 });
                 [0.0; 2]
             }

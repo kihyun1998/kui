@@ -22,9 +22,8 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     let mut steps: Vec<(Duration, Step<Kept>)> = Vec::new();
     let mut then = |wait: Duration, step: Step<Kept>| steps.push((wait, step));
     then(FRAME, Box::new(|h, s| {
-        let list = h.screen.iter().find(|s| s.role == Role::Scroll).expect("a list is on screen").rect;
-        let ends = h.screen.iter().filter(|s| s.role == Role::Button && s.label == "지우기").map(|b| b.rect.x + b.rect.w);
-        let ends: Vec<_> = ends.collect();
+        let list = h.scroll_area().rect;
+        let ends: Vec<_> = h.buttons("지우기").map(|b| b.rect.x + b.rect.w).collect();
         s.ok("the button of every row ends at the right edge", ends.len() > 5 && ends.iter().all(|e| (e - (list.x + list.w - ROW_PADDING)).abs() < 0.1));
     }));
     for _ in 0..SWIPES {

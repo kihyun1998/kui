@@ -268,6 +268,8 @@ pub fn column(children: impl Children) -> Flex {
 /// Places its children from left to right.
 ///
 /// Buttons and children with a set width keep their size, and text wraps in what they leave.
+/// A row or column that holds text as well as a button is not one of these, so long text before it can push the button out.
+/// Give the long text [`grow`](Text::grow), and it wraps in what the others leave.
 pub fn row(children: impl Children) -> Flex {
     flex(Axis::Row, children)
 }
