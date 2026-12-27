@@ -1,6 +1,7 @@
 //! The platform-free part of kui: views, state, layout, animation and text.
 
 mod edit;
+mod motion;
 mod scene;
 mod scroll;
 mod spring;

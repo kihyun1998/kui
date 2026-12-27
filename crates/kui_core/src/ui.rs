@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 
 use crate::{
     edit::{Edit, Editor, floor_boundary},
+    motion::{Animation, Around, Inside, Spot, Travel},
     scene::{ATLAS_SIZE, Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
-    spring::{Glide, REST_PIXELS, REST_UNIT, Spring, step_all},
     state::{self, Cell, Cx},
     text::{PHASES, ROUNDING_SLACK, Text},
     theme::Theme,
@@ -81,15 +81,7 @@ struct Node {
     leavers: Vec<NodeId>,
     leaving: bool,
     rect: Rect,
-    in_surface: [f32; 2],
-    in_container: Option<[f32; 2]>,
-    hover: Spring,
-    press: Spring,
-    presence: Spring,
-    lag: [Spring; 2],
-    size: Glide<2>,
-    opacity: Glide<1>,
-    premultiplied_fill: Glide<4>,
+    animation: Animation,
 }
 
 impl Node {
@@ -97,27 +89,22 @@ impl Node {
         matches!(self.content, Content::Component { .. } | Content::Themed(_))
     }
 
-    fn settle(&mut self, mut spot: Spot, resized: bool, floats: bool) -> Spot {
+    fn place_at(&mut self, mut spot: Spot, resized: bool, floats: bool) -> Spot {
         spot.animate |= self.look.animate;
         let moves = spot.animate && !resized;
-        for d in 0..2 {
-            let by = match self.in_container {
-                _ if floats => 0.0,
-                _ if self.leaving => -spot.moved_back[d],
-                Some(in_container) if moves && (in_container[d] - spot.in_container[d]).abs() > SAME_PLACE => self.in_surface[d] - spot.in_surface[d] - spot.moved_back[d],
-                _ => 0.0,
-            };
-            self.lag[d].value += by;
-            spot.moved_back[d] += by;
-        }
-        self.in_container = Some(spot.in_container);
-        self.in_surface = spot.in_surface;
+        let travel = if self.leaving && !floats {
+            Travel::Stay
+        } else if moves && !floats {
+            Travel::Smooth
+        } else {
+            Travel::Jump
+        };
+        self.animation.move_to(&mut spot, travel);
         [self.rect.x, self.rect.y] = spot.at;
-        self.size.to([self.rect.w, self.rect.h], moves);
-        self.opacity.to([self.look.opacity], spot.animate);
+        self.animation.size.to([self.rect.w, self.rect.h], moves);
+        self.animation.opacity.to([self.look.opacity], spot.animate);
         if let Content::Flex(flex) = &self.content {
-            let [r, g, b, a] = flex.background.color(&spot.theme).0;
-            self.premultiplied_fill.to([r * a, g * a, b * a, a], spot.animate);
+            self.animation.fill_with(flex.background.color(&spot.theme), spot.animate);
         }
         if let Content::Themed(theme) = &self.content {
             spot.theme = theme.clone();
@@ -125,81 +112,12 @@ impl Node {
         spot
     }
 
-    fn step(&mut self, dt: f32) -> bool {
-        step_all([&mut self.hover, &mut self.press, &mut self.presence], dt, REST_UNIT)
-            | step_all(&mut self.lag, dt, REST_PIXELS)
-            | self.size.step(dt, REST_PIXELS)
-            | self.opacity.step(dt, REST_UNIT)
-            | self.premultiplied_fill.step(dt, REST_UNIT)
-    }
-
-    fn drawn_rect(&self, shift: [f32; 2]) -> Rect {
-        let [w, h] = self.size.drawn().map(|v| v.max(0.0));
-        Rect { x: self.rect.x + shift[0], y: self.rect.y + shift[1], w, h }
-    }
-
-    fn drawn_fill(&self) -> Color {
-        let [r, g, b, a] = self.premultiplied_fill.drawn();
-        if a <= 0.0 { Color::TRANSPARENT } else { Color([r / a, g / a, b / a, a].map(|v| v.clamp(0.0, 1.0))) }
-    }
-}
-
-#[derive(Clone, Default)]
-struct Spot {
-    at: [f32; 2],
-    in_container: [f32; 2],
-    in_surface: [f32; 2],
-    moved_back: [f32; 2],
-    animate: bool,
-    leaving: bool,
-    theme: Rc<Theme>,
-}
-
-struct Inside {
-    at: [f32; 2],
-    scrolled: f64,
-    in_surface: [f32; 2],
-    spot: Spot,
-}
-
-impl Inside {
-    fn new_surface(at: [f32; 2], scrolled: f64, spot: Spot) -> Self {
-        Self { at, scrolled, in_surface: [0.0; 2], spot: Spot { moved_back: [0.0; 2], ..spot } }
-    }
-
-    fn to(&self, x: f32, y: f64) -> Spot {
-        Spot {
-            at: [self.at[0] + x, self.at[1] + (y - self.scrolled) as f32],
-            in_container: [x, y as f32],
-            in_surface: [self.in_surface[0] + x, self.in_surface[1] + y as f32],
-            animate: false,
-            ..self.spot.clone()
+    fn within(&self, around: &Around) -> Around {
+        let mut inner = around.and(&self.animation, self.look.appear);
+        if let Content::Themed(theme) = &self.content {
+            inner.theme = theme.clone();
         }
-    }
-}
-
-#[derive(Clone)]
-struct Around {
-    theme: Rc<Theme>,
-    opacity: f32,
-    shift: [f32; 2],
-    slide: [f32; 2],
-}
-
-impl Around {
-    fn and(&self, node: &Node) -> Self {
-        let mut around = self.clone();
-        around.opacity *= node.opacity.drawn()[0].clamp(0.0, 1.0) * node.presence.value.clamp(0.0, 1.0);
-        let from = node.look.appear.map_or([0.0; 2], |motion| motion.from);
-        for (d, from) in from.into_iter().enumerate() {
-            let slide = from * (1.0 - node.presence.value);
-            around.slide[d] += slide;
-            around.shift[d] += slide + node.lag[d].value;
-        }
-        if let Content::Themed(theme) = &node.content {
-            around.theme = theme.clone();
-        }
-        around
+        inner
     }
 }
 
@@ -262,7 +180,6 @@ const BLINK: f64 = 0.53;
 const SPARE_ROWS: usize = 2;
 const LAYER_GAP: f32 = 6.0;
 const WINDOW_MARGIN: f32 = 8.0;
-const SAME_PLACE: f32 = 0.01;
 const CORNER_MARGIN: f32 = 20.0;
 const BACKDROP: f32 = 0.45;
 
@@ -520,15 +437,7 @@ impl Ui {
             leavers: Vec::new(),
             leaving: false,
             rect: Rect::default(),
-            in_surface: [0.0; 2],
-            in_container: None,
-            hover: Spring::default(),
-            press: Spring::default(),
-            presence: Spring::new(if element.look.appear.is_some() { 0.0 } else { 1.0 }, 1.0),
-            lag: [Spring::default(); 2],
-            size: Glide::default(),
-            opacity: Glide::default(),
-            premultiplied_fill: Glide::default(),
+            animation: Animation::new(element.look.appear.is_some()),
         };
         self.nodes.insert(id, node);
         if runs {
@@ -570,7 +479,7 @@ impl Ui {
         let going: Vec<_> = self.stands_for(id).into_iter().filter(|n| self.nodes[n].look.appear.is_some()).collect();
         let Some(parent) = self.nodes[&id].parent.filter(|_| !going.is_empty()) else { return self.unmount(id) };
         for view in going {
-            self.nodes.get_mut(&view).expect("mounted").presence.target = 0.0;
+            self.nodes.get_mut(&view).expect("mounted").animation.leave();
         }
         self.nodes.get_mut(&id).expect("mounted").leaving = true;
         self.nodes.get_mut(&parent).expect("mounted").leavers.push(id);
@@ -588,7 +497,7 @@ impl Ui {
     fn turn_around(&mut self, id: NodeId) {
         self.nodes.get_mut(&id).expect("mounted").leaving = false;
         for view in self.stands_for(id) {
-            self.nodes.get_mut(&view).expect("mounted").presence.target = 1.0;
+            self.nodes.get_mut(&view).expect("mounted").animation.come_back();
         }
         self.describe_again(id);
     }
@@ -605,7 +514,7 @@ impl Ui {
 
     fn skip_way_in(&mut self, id: NodeId) {
         let node = self.nodes.get_mut(&id).expect("mounted");
-        node.presence.value = 1.0;
+        node.animation.skip_way_in();
         node.children.clone().into_iter().for_each(|c| self.skip_way_in(c));
     }
 
@@ -908,14 +817,14 @@ impl Ui {
     fn place(&mut self, id: NodeId, spot: Spot) {
         let (resized, floats) = (self.resized, self.floats(id));
         let node = self.nodes.get_mut(&id).expect("mounted");
-        let spot = node.settle(spot, resized, floats);
+        let spot = node.place_at(spot, resized, floats);
         if let Content::Layer(_) = &node.content {
             return self.place_layer(id, spot);
         }
         let (rect, children, wraps, scroller) = (node.rect, node.children.clone(), node.wraps(), self.scroller(id));
         let inside = match scroller {
             Some(scroller) => Inside::new_surface(spot.at, scroller.snapped(self.scale), spot),
-            None => Inside { at: spot.at, scrolled: 0.0, in_surface: spot.in_surface, spot },
+            None => Inside::new(spot),
         };
         self.place_leavers(id, &inside);
         let flex = match &self.nodes[&id].content {
@@ -956,8 +865,7 @@ impl Ui {
 
     fn place_leavers(&mut self, id: NodeId, inside: &Inside) {
         for leaver in self.nodes[&id].leavers.clone() {
-            let [x, y] = self.nodes[&leaver].in_surface;
-            self.place(leaver, Spot { leaving: true, ..inside.to(x - inside.in_surface[0], f64::from(y - inside.in_surface[1])) });
+            self.place(leaver, inside.to_leaver(&self.nodes[&leaver].animation));
         }
     }
 
@@ -998,7 +906,9 @@ impl Ui {
         let at = if follows { [anchor.x, anchor.y] } else { [0.0; 2] };
         let inside = Inside::new_surface(at, 0.0, spot);
         self.place_leavers(id, &inside);
-        self.place(child, Spot { animate: inside.spot.animate, ..inside.to(x - at[0], f64::from(y - at[1])) });
+        let mut spot = inside.to(x - at[0], f64::from(y - at[1]));
+        spot.animate = inside.spot.animate;
+        self.place(child, spot);
     }
 
     fn is_modal(&self, id: NodeId) -> bool {
@@ -1043,19 +953,19 @@ impl Ui {
 
     fn animate(&mut self, dt: f32) {
         for (id, node) in &mut self.nodes {
-            node.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
+            node.animation.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
             let pressed = match node.content {
                 Content::Input { .. } => self.focused == Some(*id),
                 _ => self.pressed == Some(*id) && self.hovered == Some(*id),
             };
-            node.press.target = f32::from(u8::from(pressed));
-            self.animating |= node.step(dt);
+            node.animation.press.target = f32::from(u8::from(pressed));
+            self.animating |= node.animation.step(dt);
         }
         self.drop_faded();
     }
 
     fn drop_faded(&mut self) {
-        let faded = |id: &NodeId| self.stands_for(*id).iter().map(|n| self.nodes[n].presence).any(|p| p.target == 0.0 && p.value <= 0.0);
+        let faded = |id: &NodeId| self.stands_for(*id).iter().any(|n| self.nodes[n].animation.has_left());
         let faded: Vec<_> = self.nodes.iter().filter(|(_, n)| n.leaving).map(|(id, _)| *id).filter(faded).collect();
         for id in faded {
             if let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) {
@@ -1071,14 +981,14 @@ impl Ui {
             self.drawn_layers.iter_mut().filter(|(l, _)| *l == id).for_each(|(_, a)| *a = Some(around.clone()));
             return;
         }
-        let inner = around.and(node);
+        let inner = node.within(around);
         if inner.opacity <= 0.0 {
             return;
         }
         self.scene.opacity = inner.opacity;
         let theme = &inner.theme;
-        let rect = node.drawn_rect(inner.shift);
-        let (hover, press) = (node.hover.value, node.press.value);
+        let rect = node.animation.drawn_rect(node.rect, inner.shift);
+        let (hover, press) = (node.animation.hover.value, node.animation.press.value);
         let mut clip = None;
         match &node.content {
             Content::Component { .. } | Content::Layer(_) | Content::Themed(_) => {}
@@ -1096,7 +1006,7 @@ impl Ui {
             }
             Content::Input { .. } => self.paint_input(id, rect, theme),
             Content::Flex(flex) => {
-                let (radius, mut fill) = (flex.radius.size(theme), node.drawn_fill());
+                let (radius, mut fill) = (flex.radius.size(theme), node.animation.drawn_fill());
                 let mut body = snap(rect, self.scale);
                 if flex.press.is_some() {
                     if self.focused == Some(id) && self.focus_ring {
@@ -1112,7 +1022,7 @@ impl Ui {
                 } else if fill.0[3] > 0.0 {
                     self.scene.rect(body, radius, fill);
                 }
-                if node.size.is_moving() && (flex.border.is_some() || fill.0[3] > 0.0) {
+                if node.animation.size.is_moving() && (flex.border.is_some() || fill.0[3] > 0.0) {
                     clip = Some(self.scene.narrow(snap(rect, self.scale)));
                 }
             }
@@ -1139,7 +1049,7 @@ impl Ui {
         let id = *id;
         let Content::Layer(layer) = &self.nodes[&id].content else { return };
         let shift = if layer.placement.follows_container() { around.shift } else { around.slide };
-        let inner = Around { shift, ..around.clone() }.and(&self.nodes[&id]);
+        let inner = self.nodes[&id].within(&Around { shift, ..around.clone() });
         self.scene.begin_layer(inner.opacity);
         if self.is_modal(id) {
             self.scene.rect(self.window(), 0.0, inner.theme.shadow.alpha(BACKDROP));
@@ -1289,12 +1199,12 @@ impl Ui {
     fn paint_input(&mut self, id: NodeId, rect: Rect, theme: &Theme) {
         let node = &self.nodes[&id];
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
-        let (body, focus, radius) = (snap(rect, self.scale), node.press.value, theme.control_radius);
+        let (body, focus, radius) = (snap(rect, self.scale), node.animation.press.value, theme.control_radius);
         if focus > 0.0 {
             let ring = 3.0 * focus;
             self.scene.rect(body.inset(-ring, -ring), radius + ring, theme.accent.alpha(0.28 * focus.min(1.0)));
         }
-        let edge = theme.border.mix(theme.muted, node.hover.value * 0.4).mix(theme.accent, focus.clamp(0.0, 1.0));
+        let edge = theme.border.mix(theme.muted, node.animation.hover.value * 0.4).mix(theme.accent, focus.clamp(0.0, 1.0));
         self.scene.rect(body, radius, edge);
         self.scene.rect(body.inset(1.0, 1.0), radius - 1.0, theme.surface);
 
