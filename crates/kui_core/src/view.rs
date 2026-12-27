@@ -97,10 +97,11 @@ pub struct Text {
     pub(crate) content: String,
     pub(crate) size: f32,
     pub(crate) color: Paint,
+    pub(crate) grow: f32,
 }
 
 pub fn text(content: impl Into<String>) -> Text {
-    Text { content: content.into(), size: 16.0, color: Token::Text.into() }
+    Text { content: content.into(), size: 16.0, color: Token::Text.into(), grow: 0.0 }
 }
 
 impl Text {
@@ -111,6 +112,12 @@ impl Text {
 
     pub fn color(mut self, color: impl Into<Paint>) -> Self {
         self.color = color.into();
+        self
+    }
+
+    /// Takes a share of the space its row or column has left. See [`Flex::grow`].
+    pub fn grow(mut self, share: f32) -> Self {
+        self.grow = share;
         self
     }
 }
@@ -157,6 +164,10 @@ pub struct Flex {
     pub(crate) main: Align,
     pub(crate) cross: Align,
     pub(crate) fill: bool,
+    pub(crate) grow: f32,
+    pub(crate) stretch: bool,
+    pub(crate) width: Option<f32>,
+    pub(crate) max_width: f32,
     pub(crate) background: Paint,
     pub(crate) border: Option<Paint>,
     pub(crate) radius: Radius,
@@ -174,6 +185,10 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         main: Align::Start,
         cross: Align::Start,
         fill: false,
+        grow: 0.0,
+        stretch: false,
+        width: None,
+        max_width: f32::INFINITY,
         background: Color::TRANSPARENT.into(),
         border: None,
         radius: Radius::Fixed(0.0),
@@ -188,6 +203,8 @@ pub fn column(children: impl Children) -> Flex {
 }
 
 /// Places its children from left to right.
+///
+/// Buttons and children with a set width keep their size, and text wraps in what they leave.
 pub fn row(children: impl Children) -> Flex {
     flex(Axis::Row, children)
 }
@@ -222,9 +239,36 @@ impl Flex {
         self.align_main(Align::Center).align_cross(Align::Center)
     }
 
-    /// Takes all the space the parent offers.
+    /// Takes all the space the parent offers, in both directions.
     pub fn fill(mut self) -> Self {
         self.fill = true;
+        self
+    }
+
+    /// Takes a share of the space its row or column has left along the direction it places children in.
+    ///
+    /// The space goes to the children in proportion to their shares. One that fills or scrolls has a share of 1.
+    /// Where the space has no end, as down a scrolling area, it takes the size of its content.
+    pub fn grow(mut self, share: f32) -> Self {
+        self.grow = share;
+        self
+    }
+
+    /// Gives every child the full size of this container across the direction they are placed in.
+    pub fn stretch(mut self) -> Self {
+        self.stretch = true;
+        self
+    }
+
+    /// The width it always has. It wins over [`grow`](Self::grow), [`fill`](Self::fill) and a parent's [`stretch`](Self::stretch).
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The most width it takes. It is narrower where its content or its space is.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = width;
         self
     }
 
@@ -255,11 +299,12 @@ pub struct Button {
     label: String,
     on_click: Option<Rc<dyn Fn()>>,
     secondary: bool,
+    grow: f32,
 }
 
 /// A button with a text label.
 pub fn button(label: impl Into<String>) -> Button {
-    Button { label: label.into(), on_click: None, secondary: false }
+    Button { label: label.into(), on_click: None, secondary: false, grow: 0.0 }
 }
 
 impl Button {
@@ -274,6 +319,12 @@ impl Button {
         self.secondary = true;
         self
     }
+
+    /// Takes a share of the space its row or column has left. See [`Flex::grow`].
+    pub fn grow(mut self, share: f32) -> Self {
+        self.grow = share;
+        self
+    }
 }
 
 impl View for Button {
@@ -282,6 +333,7 @@ impl View for Button {
         let mut flex = row(text(self.label).color(ink)).center().background(fill).radius(Radius::Control);
         flex.border = self.secondary.then_some(Token::Border.into());
         flex.padding = [18.0, 10.0];
+        flex.grow = self.grow;
         flex.press = Some(Press { on_click: self.on_click });
         flex.into_element()
     }
@@ -292,7 +344,8 @@ pub struct Input {
     pub(crate) label: String,
     pub(crate) value: String,
     pub(crate) placeholder: String,
-    pub(crate) width: f32,
+    pub(crate) width: Option<f32>,
+    pub(crate) grow: f32,
     pub(crate) on_change: Option<Rc<dyn Fn(String)>>,
     pub(crate) on_submit: Option<Rc<dyn Fn()>>,
 }
@@ -302,7 +355,7 @@ pub struct Input {
 /// With [`on_change`](Input::on_change), the field always shows `value`, so the app must store each change.
 /// Without it, the field keeps its own text and `value` is where it starts.
 pub fn input(label: impl Into<String>, value: impl Into<String>) -> Input {
-    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: 280.0, on_change: None, on_submit: None }
+    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: None, grow: 0.0, on_change: None, on_submit: None }
 }
 
 impl Input {
@@ -324,9 +377,15 @@ impl Input {
         self
     }
 
-    /// The width it takes where there is room.
+    /// The width it takes where there is room. Without it, that is 280 unless its row or column gives it another.
     pub fn width(mut self, width: f32) -> Self {
-        self.width = width;
+        self.width = Some(width);
+        self
+    }
+
+    /// Takes a share of the space its row or column has left. See [`Flex::grow`].
+    pub fn grow(mut self, share: f32) -> Self {
+        self.grow = share;
         self
     }
 }

@@ -1,6 +1,6 @@
 # kui
 
-One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text, buttons, one-line text fields, themes, scrolling, long lists, layers and simple layout work on macOS and in the browser.
+One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text, buttons, one-line text fields, themes, scrolling, long lists, layers, and rows and columns that share out their space work on macOS and in the browser.
 
 ```rust
 use kui::prelude::*;

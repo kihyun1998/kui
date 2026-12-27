@@ -8,6 +8,7 @@ use crate::hand::{ENTER, ESCAPE, Glide, Hand, TAB};
 const FRAME: Duration = Duration::from_millis(16);
 const SETTLE: Duration = Duration::from_millis(300);
 const LIST: (f32, f32) = (250.0, 350.0);
+const ROW_PADDING: f32 = 12.0;
 const SWIPES: usize = 10;
 const GLIDES: usize = 40;
 
@@ -30,6 +31,12 @@ impl Seen {
 fn steps() -> Vec<(Duration, Step)> {
     let mut steps: Vec<(Duration, Step)> = Vec::new();
     let mut then = |wait: Duration, step: Step| steps.push((wait, step));
+    then(FRAME, Box::new(|h, s| {
+        let list = h.screen.iter().find(|s| s.role == Role::Scroll).expect("a list is on screen").rect;
+        let ends = h.screen.iter().filter(|s| s.role == Role::Button && s.label == "지우기").map(|b| b.rect.x + b.rect.w);
+        let ends: Vec<_> = ends.collect();
+        s.ok("the button of every row ends at the right edge", ends.len() > 5 && ends.iter().all(|e| (e - (list.x + list.w - ROW_PADDING)).abs() < 0.1));
+    }));
     for _ in 0..SWIPES {
         then(FRAME, Box::new(|h, _| h.trackpad(LIST.0, LIST.1, 40, Glide::Fingers)));
     }

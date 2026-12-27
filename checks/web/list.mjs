@@ -2,6 +2,7 @@ import { check, sleep } from './browser.mjs';
 
 const ROWS = 10_000;
 const ROW_HEIGHT = 72;
+const ROW_PADDING = 12;
 
 await check('list', { width: 560, height: 640 }, async (page) => {
   const { run, ok, button, shows, send } = page;
@@ -29,7 +30,9 @@ await check('list', { width: 560, height: 640 }, async (page) => {
   ok(`row ${row} is in view`, await shows(`편지 ${row}`));
   const text = await page.box(`[...document.querySelectorAll('main span')].find((e) => e.textContent === '편지 ${row}')`);
   const view = await page.box(area);
-  ok('its text element sits on its row', Math.abs(text.y - (view.y + (row - 1) * ROW_HEIGHT - top + 10)) < 8);
+  ok('its text element sits on its row', Math.abs(text.y - (view.y + (row - 1) * ROW_HEIGHT - top + ROW_PADDING)) < 8);
+  const edge = await page.box(button('지우기', 3));
+  ok('the button of a row ends at the right edge', Math.abs(edge.x + edge.w - (view.x + view.w - ROW_PADDING)) < 0.1);
   await page.shot('middle');
 
   await run(`${area}.scrollTop = 0`);

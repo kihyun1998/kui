@@ -77,6 +77,7 @@ struct Pen {
 const START: Pen = Pen { x: 1, y: 1, row_height: 0 };
 const MAX_RUNS: usize = 4096;
 pub(crate) const PHASES: u8 = 4;
+pub(crate) const ROUNDING_SLACK: f32 = 0.01;
 
 impl Text {
     pub fn new(fonts: Vec<Vec<u8>>) -> Self {
@@ -157,6 +158,7 @@ impl Text {
 
     /// Breaks text into lines no wider than `max`, at spaces, or inside a word that is too long on its own.
     pub fn wrap(&mut self, text: &str, size: f32, max: f32) -> Vec<String> {
+        let max = max + ROUNDING_SLACK;
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
             let mut line = String::new();

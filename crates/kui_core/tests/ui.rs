@@ -520,3 +520,298 @@ fn a_layer_takes_no_space_and_is_not_cut_by_scrolling() {
     };
     assert_eq!(gap(true), gap(false));
 }
+
+#[track_caller]
+fn near(x: f32, y: f32) {
+    assert!((x - y).abs() < 0.01, "{x} is not {y}");
+}
+
+#[test]
+fn a_growing_child_pushes_the_next_one_to_the_edge_and_keeps_its_height() {
+    let ui = screen(column((row((text("left").grow(1.0), button("b"))), text("under"))));
+    let alone = screen(column((button("b"), text("under"))));
+    let (b, natural) = (find(&ui, "b").rect, find(&alone, "b").rect);
+    near(b.x + b.w, 400.0);
+    near(b.w, natural.w);
+    near(find(&ui, "under").rect.y, find(&alone, "under").rect.y);
+}
+
+#[test]
+fn growing_children_share_what_is_left_in_proportion() {
+    let ui = screen(row((button("a").grow(1.0), column("c").width(70.0), component(|_: &mut Cx| column("b").grow(2.0)), text("end"))).gap(10.0));
+    let (a, c, b, end) = (find(&ui, "a").rect, find(&ui, "c").rect, find(&ui, "b").rect, find(&ui, "end").rect);
+    let share = (400.0 - 30.0 - 70.0 - end.w) / 3.0;
+    near(a.w, share);
+    near(c.x, share + 10.0);
+    near(b.x, c.x + 70.0 + 10.0);
+    near(end.x, b.x + 2.0 * share + 10.0);
+    let ui = screen(column((column("top").grow(1.0), column("low").grow(3.0))));
+    near(find(&ui, "low").rect.y, 75.0);
+}
+
+const LONG: &str = "한글 테스트 한글 테스트 한글 테스트 한글 테스트 한글 테스트 한글 테스트 한글 테스트";
+
+#[test]
+fn long_text_wraps_beside_a_button_that_keeps_its_size() {
+    let natural = find(&screen(button("테스트")), "테스트").rect;
+    for grow in [0.0, 1.0] {
+        let ui = screen(row((component(move |_: &mut Cx| column(text(LONG)).grow(grow)), button("테스트"))).gap(10.0));
+        let (words, b) = (find(&ui, LONG).rect, find(&ui, "테스트").rect);
+        assert!(words.h > 16.0 * 1.5 * 1.5, "{words:?} is one line");
+        assert!(b.x + b.w <= 400.01 && b.x >= words.x + words.w + 9.99, "{b:?} after {words:?}");
+        assert_eq!((b.w, b.h), (natural.w, natural.h));
+    }
+}
+
+#[test]
+fn stretched_children_all_get_the_width_of_their_column() {
+    let items = || (button("a"), button("회 버튼을"), component(|_: &mut Cx| button("테스트")));
+    let widest = find(&screen(column(items())), "회 버튼을").rect;
+    let ui = screen(column((column(items()).gap(4.0).padding(12.0).stretch(), text("under"))));
+    for (i, label) in ["a", "회 버튼을", "테스트"].into_iter().enumerate() {
+        let r = find(&ui, label).rect;
+        near(r.x, 12.0);
+        near(r.w, widest.w);
+        near(r.h, widest.h);
+        near(r.y, 12.0 + i as f32 * (widest.h + 4.0));
+    }
+}
+
+#[test]
+fn a_set_width_wins_over_stretching() {
+    let boxed = |label: &str| column(button(label)).stretch();
+    let own = (input("d", "").width(120.0), boxed("e").width(50.0), boxed("f").max_width(200.0));
+    let ui = screen(column((button("a"), input("b", ""), text("c"), own)).stretch().fill());
+    assert_eq!(["a", "b", "c", "d", "e", "f"].map(|l| find(&ui, l).rect.w), [400.0, 400.0, 400.0, 120.0, 50.0, 200.0]);
+}
+
+#[test]
+fn a_set_width_stays_and_a_largest_width_shrinks_with_the_window() {
+    let full = |label: &str| column(button(label)).stretch();
+    let mut ui = Ui::new(column((full("set").width(200.0), full("most").max_width(300.0).fill())), font());
+    let mut widths = |window: f32| {
+        ui.resize(window, 300.0, 1.0);
+        ui.frame(0.0);
+        ["set", "most"].map(|l| find(&ui, l).rect.w)
+    };
+    assert_eq!(widths(400.0), [200.0, 300.0]);
+    assert_eq!(widths(150.0), [200.0, 150.0]);
+    let ui = screen(column((column("a").max_width(300.0), row(("b", "c")).max_width(5.0))));
+    assert!(find(&ui, "a").rect.w < 20.0, "a largest width does not make a container wider");
+}
+
+#[test]
+fn what_a_child_cannot_take_goes_to_the_others() {
+    let small = column("small").grow(1.0).max_width(40.0);
+    let ui = screen(row((text("a").grow(1.0), small, scroll(column("s").width(30.0)), text("b").grow(1.0))));
+    near(find(&ui, "a").rect.w, 165.0);
+    near(find(&ui, "b").rect.w, 165.0);
+    near(find(&ui, "b").rect.x, 165.0 + 40.0 + 30.0);
+    let boxed = |label: &str, share: f32, most: f32| column(button(label)).stretch().grow(share).max_width(most);
+    let ui = screen(row((boxed("c", 1.0, 60.0), boxed("d", 4.0, 200.0), text("e").grow(1.0))).width(310.0));
+    assert_eq!(["c", "d", "e"].map(|l| find(&ui, l).rect.w), [55.0, 200.0, 55.0]);
+}
+
+#[test]
+fn space_is_shared_out_inside_a_scrolling_area() {
+    let ui = screen(scroll(column((
+        row((text("left").grow(1.0), button("edge"))),
+        column((text("top").grow(1.0), text("low"))),
+        column((text("one").grow(1.0), column(("three", "y", "z")).grow(1.0))),
+        column((button("a"), button("회 버튼을"))).stretch(),
+        row((column(vec!["x"; 3]), button("tall"))).stretch(),
+        row((component(|_: &mut Cx| column(text(LONG)).grow(1.0)), button("beside"))),
+    ))));
+    let at = |label: &str| find(&ui, label).rect;
+    near(at("edge").x + at("edge").w, 400.0);
+    near(at("low").y, at("top").y + 24.0);
+    near(at("a").y, at("three").y + 3.0 * 24.0);
+    near(at("a").w, at("회 버튼을").w);
+    near(at("tall").h, 3.0 * 24.0);
+    near(at("beside").x + at("beside").w, 400.0);
+    assert!(at(LONG).h > 24.0);
+}
+
+#[test]
+fn space_is_shared_out_inside_a_list_row() {
+    let mut ui = screen(list(100, 50.0, |i| {
+        let menu = column((button(format!("a{i}")), button(format!("테스트{i}")))).stretch();
+        row((component(move |_: &mut Cx| column(text(format!("t{i}"))).grow(1.0)), button(format!("b{i}")), menu)).padding(10.0)
+    }));
+    ui.scroll_by(10.0, 10.0, 1000.0, false);
+    ui.frame(0.0);
+    let at = |label: &str| find(&ui, label).rect;
+    near(at("테스트21").x + at("테스트21").w, 390.0);
+    near(at("a21").w, at("테스트21").w);
+    near(at("b21").x + at("b21").w, at("a21").x);
+    near(at("t21").y, 60.0);
+}
+
+#[test]
+fn stretching_does_not_build_the_rows_of_a_list_again() {
+    let built = Rc::new(Cell::new(0));
+    let b = built.clone();
+    let rows = move |i: usize| {
+        b.set(b.get() + 1);
+        text(i.to_string())
+    };
+    let tall = column(vec!["x"; 40]);
+    let mut ui = screen(scroll(column(row((list(1000, 50.0, rows), tall)).stretch()).stretch()));
+    let first = built.get();
+    ui.resize(400.0, 301.0, 2.0);
+    ui.frame(0.0);
+    ui.frame(0.0);
+    assert_eq!(built.get(), first);
+    near(ui.semantics().iter().filter(|s| s.role == Role::Scroll).nth(1).unwrap().rect.h, 40.0 * 24.0);
+}
+
+#[test]
+fn a_stretched_label_stays_on_one_line() {
+    for i in 0..400 {
+        let pad = i as f32 * 0.137;
+        let ui = screen(row(column(column(("회 버튼을 테스트", "a")).padding(pad).stretch()).padding(pad / 3.0).stretch()));
+        assert_eq!(find(&ui, "회 버튼을 테스트").rect.h, 24.0, "with {pad} around it");
+    }
+}
+
+#[test]
+fn what_has_a_set_size_keeps_it_beside_long_text() {
+    let ui = screen(row((text(LONG), column("set").width(100.0).grow(1.0), row((button("a"), button("b"))))));
+    let at = |label: &str| find(&ui, label).rect;
+    let b = find(&screen(button("b")), "b").rect;
+    assert!((at("b").w, at("b").h) == (b.w, b.h) && at("b").x + b.w <= 400.01, "{:?}", at("b"));
+    near(at("a").x - at("set").x, 100.0);
+    let ui = screen(row((column(column("wide").width(50.0)).max_width(20.0), text("next"))));
+    near(find(&ui, "next").rect.x, 20.0);
+}
+
+#[test]
+fn stretched_scrolling_areas_take_the_whole_size() {
+    let areas = |ui: &Ui| ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).map(|s| s.rect).collect::<Vec<_>>();
+    let tall = column("tall").padding(60.0);
+    let across = areas(&screen(row((list(2, 20.0, |i| text(i.to_string())), scroll(text("s")), tall)).stretch()));
+    assert_eq!(across.iter().map(|r| r.h).collect::<Vec<_>>(), [144.0; 2]);
+    let down = areas(&screen(column((scroll(column("s").width(50.0)), column("w").width(300.0))).stretch()));
+    assert_eq!(down[0].w, 300.0);
+}
+
+#[test]
+fn a_stretched_height_counts_text_at_its_final_width() {
+    let mut ui = Ui::new(row((column((text(LONG), column("w").width(300.0))).stretch(), button("b"))).stretch(), font());
+    ui.resize(200.0, 300.0, 1.0);
+    ui.frame(0.0);
+    near(find(&ui, "b").rect.h, find(&ui, LONG).rect.h + 24.0);
+}
+
+#[test]
+fn deeply_nested_stretching_is_measured_in_time() {
+    let nested = (0..20).fold(column("deep").into_element(), |inner, _| row(column(inner).stretch()).stretch().into_element());
+    near(find(&screen(nested), "deep").rect.y, 0.0);
+}
+
+#[test]
+fn an_input_takes_its_share_unless_its_width_is_set() {
+    let ui = screen(row((input("free", "").grow(1.0), input("set", "").width(90.0).grow(1.0), button("b"))));
+    let at = |label: &str| find(&ui, label).rect;
+    near(at("b").x + at("b").w, 400.0);
+    near(at("set").w, 90.0);
+    near(at("free").w, 400.0 - 90.0 - at("b").w);
+}
+
+#[test]
+fn a_click_does_not_move_the_text_of_a_stretched_input() {
+    let mut ui = screen(column((input("i", LONG.repeat(3)), column("w").width(390.0))).stretch());
+    focus_input(&mut ui);
+    ui.edit(Edit::Left { to: Boundary::Line, select: false });
+    ui.frame(0.0);
+    let r = find(&ui, "i").rect;
+    assert!(ui.place_caret(r.x + 340.0, r.y + 10.0, false));
+    let before = ui.caret_rect();
+    ui.frame(0.0);
+    assert!(before.is_some_and(|c| c.x > 300.0));
+    assert_eq!(ui.caret_rect(), before);
+}
+
+fn areas(ui: &Ui) -> Vec<Semantics> {
+    ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).collect()
+}
+
+#[test]
+fn stretching_leaves_scrolling_areas_their_size_and_their_end() {
+    let lines = |n: usize| scroll(column(vec!["x"; n]));
+    let heights = |first: usize, stretched: bool| {
+        let both = row((column((lines(first), lines(1))), column("side").width(50.0)));
+        let mut ui = screen(if stretched { both.stretch() } else { both });
+        ui.scroll_by(5.0, 5.0, 1000.0, false);
+        ui.frame(0.0);
+        let (long, short) = (areas(&ui)[0].clone(), areas(&ui)[1].clone());
+        near((long.scroll.offset + f64::from(long.rect.h)) as f32, first as f32 * 24.0);
+        [long.rect.h, short.rect.h]
+    };
+    for stretched in [false, true] {
+        assert_eq!(heights(20, stretched), [276.0, 24.0]);
+        assert_eq!(heights(8, stretched), [192.0, 24.0]);
+    }
+    let words = "테스트 한글 테스트 한글";
+    let ui = screen(column((row((scroll(text(words)), scroll("s"))), text("u"))).stretch());
+    assert_eq!(find(&ui, words).rect.h, 24.0);
+}
+
+#[test]
+fn growing_children_of_a_stretched_column_do_not_overlap_when_scrolled() {
+    let pair = column((column(vec!["a"; 1]).grow(1.0), column(vec!["b"; 3]).grow(2.0), text("end")));
+    let ui = screen(scroll(column((row((pair, button("b"))).stretch(), text("under")))));
+    let texts: Vec<_> = ui.semantics().into_iter().filter(|s| s.role == Role::Text && s.label != "b").collect();
+    let last_b = ui.semantics().into_iter().rfind(|s| s.role == Role::Text && s.label == "b").unwrap().rect;
+    assert_eq!(texts.iter().map(|s| s.rect.y).collect::<Vec<_>>(), [0.0, 108.0, 132.0]);
+    near(last_b.y + last_b.h, 108.0);
+}
+
+#[test]
+fn a_set_height_does_not_change_how_width_is_shared() {
+    let ui = screen(row((column("a").grow(1.0), list(2, 20.0, |i| text(i.to_string())).height(100.0))));
+    let r = areas(&ui)[0].rect;
+    assert_eq!((r.x, r.w), (200.0, 200.0));
+    let ui = screen(column((list(20, 20.0, |i| text(i.to_string())).height(200.0), text("rest").grow(1.0))));
+    assert_eq!((areas(&ui)[0].rect.h, find(&ui, "rest").rect.h), (200.0, 100.0));
+}
+
+#[test]
+fn a_limited_child_takes_what_a_scrolling_area_leaves() {
+    let row_of = |most: f32, inside: f32| {
+        let ui = screen(row((column(button("a")).stretch().grow(1.0).max_width(most), scroll(column("s").width(inside)), button("b").grow(1.0))));
+        (find(&ui, "a").rect.w, areas(&ui)[0].rect.w, find(&ui, "b").rect.w)
+    };
+    assert_eq!(row_of(150.0, 30.0), (150.0, 30.0, 220.0));
+    assert_eq!(row_of(40.0, 100.0), (40.0, 100.0, 260.0));
+}
+
+#[test]
+fn an_input_with_a_set_width_keeps_it_beside_long_text() {
+    let ui = screen(row((text(LONG), input("i", "").width(120.0))).gap(10.0));
+    near(find(&ui, "i").rect.w, 120.0);
+}
+
+#[test]
+fn stretched_children_stay_inside_a_largest_width() {
+    let ui = screen(row((column((column("wide").width(120.0), button("a"))).padding(5.0).stretch().max_width(80.0), button("b"))));
+    assert_eq!((find(&ui, "a").rect.w, find(&ui, "b").rect.x), (70.0, 80.0));
+}
+
+#[test]
+fn widths_shares_and_wrapping_hold_inside_scrolling_areas_and_list_rows() {
+    let full = |label: &str| column(button(label)).stretch();
+    let cases = move |i: usize| match i {
+        0 => row((button("one").grow(1.0), button("two").grow(2.0))),
+        1 => row((full("set").width(200.0), full("most").fill().max_width(150.0))),
+        _ => row((text(LONG).grow(1.0), button("b"))),
+    };
+    for ui in [screen(scroll(column((cases(0), cases(1), cases(2))))), screen(list(3, 60.0, cases))] {
+        let at = |label: &str| find(&ui, label).rect;
+        near(at("one").w, 400.0 / 3.0);
+        near(at("two").w, 800.0 / 3.0);
+        assert_eq!((at("set").w, at("most").w), (200.0, 150.0));
+        assert!(at(LONG).h > 24.0);
+        near(at("b").x + at("b").w, 400.0);
+    }
+}

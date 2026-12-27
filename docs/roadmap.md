@@ -3,7 +3,7 @@
 kui is a free, open source Rust UI framework with a component library in the spirit of [uiarc](https://github.com/kuratlielia/uiarc). The first priority is a smooth screen. The final name is chosen before the first release, because `kui` is taken on crates.io.
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
-2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones. Left: public spring animation, flexible layout, desktop accessibility.
+2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space. Left: public spring animation, desktop accessibility.
 3. **The first 12 components:** Button, Text, Input, Checkbox, Switch, Card, Tabs, Dialog, Dropdown menu, Tooltip, Toast, long list.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 

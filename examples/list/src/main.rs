@@ -36,11 +36,11 @@ pub fn mail(cx: &mut Cx) -> impl View {
         let gone = removed.with(|r| r.contains(&i));
         let note = if gone { "지운 편지입니다".to_string() } else { format!("{}번째 편지의 내용이 여기에 나옵니다", i + 1) };
         row((
-            column((text(format!("편지 {}", i + 1)).color(if gone { Token::Muted } else { Token::Text }), text(note).size(13.0).color(Token::Muted))),
+            column((text(format!("편지 {}", i + 1)).color(if gone { Token::Muted } else { Token::Text }), text(note).size(13.0).color(Token::Muted))).grow(1.0),
             (!gone).then(|| button("지우기").secondary().on_click(move || asked.set(Some(i)))),
         ))
         .gap(24.0)
-        .padding(10.0)
+        .padding(12.0)
         .align_cross(Align::Center)
     });
 

@@ -6,7 +6,7 @@ use crate::{
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
     spring::Spring,
     state::{self, Cell, Cx},
-    text::{PHASES, Text},
+    text::{PHASES, ROUNDING_SLACK, Text},
     theme::Theme,
     view::{self, Align, Axis, Element, Flex, Kind, Placement, Render, View},
 };
@@ -92,8 +92,46 @@ enum Content {
     Component { kind: std::any::TypeId, render: Render, cells: Vec<Cell> },
 }
 
+#[derive(Clone, Copy)]
+struct Room {
+    most: [f32; 2],
+    exact: [bool; 2],
+    size_only: bool,
+}
+
+impl Room {
+    fn up_to(most: [f32; 2]) -> Self {
+        Self { most, exact: [false; 2], size_only: false }
+    }
+
+    fn fit(self, size: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|d| if self.exact[d] { self.most[d] } else { size[d] })
+    }
+
+    fn scrolling_height(self, set: Option<f32>, window: f32, content: f32) -> f32 {
+        let most = if self.most[1].is_finite() { self.most[1] } else { window };
+        let most = set.unwrap_or(most).min(most);
+        if self.exact[1] { most } else { most.min(content) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Claim {
+    Fixed,
+    Shrinks,
+    Shares(Share),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Share {
+    weight: f32,
+    most: f32,
+    takes_all: bool,
+}
+
 const LINE_HEIGHT: f32 = 1.5;
 const BASELINE: f32 = 0.36;
+const INPUT_WIDTH: f32 = 280.0;
 const INPUT_FONT: f32 = 16.0;
 const INPUT_HEIGHT: f32 = 44.0;
 const INPUT_PADDING: f32 = 14.0;
@@ -208,7 +246,7 @@ impl Ui {
     pub fn frame(&mut self, now: f64) -> Frame<'_> {
         self.run_changed();
         let root = self.root;
-        self.measure(root, self.width, self.height);
+        self.measure(root, Room::up_to([self.width, self.height]));
         self.layers.clear();
         self.place(root, 0.0, 0.0);
         self.follow_modals();
@@ -448,25 +486,40 @@ impl Ui {
         }
     }
 
-    /// Whether a view takes whatever space its siblings leave.
-    fn takes_the_rest(&self, id: NodeId) -> bool {
+    fn claim(&self, id: NodeId, along: Axis) -> Claim {
         let node = &self.nodes[&id];
+        let grown = |weight: f32, most: f32| if weight > 0.0 { Claim::Shares(Share { weight, most, takes_all: true }) } else { Claim::Shrinks };
+        let scrolls = |height: Option<f32>| match height {
+            Some(_) if along == Axis::Column => Claim::Shrinks,
+            _ => Claim::Shares(Share { weight: 1.0, most: f32::INFINITY, takes_all: false }),
+        };
         match &node.content {
-            Content::Flex(flex) => flex.fill,
-            Content::Scroll { view, .. } => view.height.is_none(),
-            Content::List { view, .. } => view.height.is_none(),
-            Content::Component { .. } | Content::Themed(_) => node.children.iter().any(|c| self.takes_the_rest(*c)),
-            _ => false,
+            Content::Text { view, .. } => grown(view.grow, f32::INFINITY),
+            Content::Input { view: view::Input { width: Some(_), .. }, .. } | Content::Flex(Flex { width: Some(_), .. }) if along == Axis::Row => Claim::Fixed,
+            Content::Input { view, .. } => grown(view.grow, f32::INFINITY),
+            Content::Flex(flex) => {
+                let share = if flex.grow > 0.0 { flex.grow } else { f32::from(u8::from(flex.fill)) };
+                let most = if along == Axis::Row { flex.max_width } else { f32::INFINITY };
+                let fixed = || flex.press.is_some() || node.children.iter().all(|c| self.claim(*c, along) == Claim::Fixed);
+                if share <= 0.0 && fixed() { Claim::Fixed } else { grown(share, most) }
+            }
+            Content::Scroll { view, .. } => scrolls(view.height),
+            Content::List { view, .. } => scrolls(view.height),
+            Content::Component { .. } | Content::Themed(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
+            Content::Layer(_) => Claim::Fixed,
         }
     }
 
     /// Builds the rows in view and drops the others.
-    fn measure_list(&mut self, id: NodeId, max_w: f32, max_h: f32) -> (f32, f32) {
-        let most = if max_h.is_finite() { max_h } else { self.height };
+    fn measure_list(&mut self, id: NodeId, room: Room) -> [f32; 2] {
+        let (max_w, window) = (room.most[0], self.height);
         let children = self.nodes[&id].children.clone();
-        let Some(Node { content: Content::List { view, scroller, first, changed }, .. }) = self.nodes.get_mut(&id) else { return (0.0, 0.0) };
+        let Some(Node { content: Content::List { view, scroller, first, changed }, .. }) = self.nodes.get_mut(&id) else { return [0.0; 2] };
         let (step, total) = (f64::from(view.row_height), f64::from(view.row_height) * view.count as f64);
-        let height = view.height.unwrap_or(most).min(most).min(total as f32);
+        let height = room.scrolling_height(view.height, window, total as f32);
+        if room.size_only {
+            return [max_w, height];
+        }
         scroller.fit(height, total);
         let top = (scroller.state.offset / step) as usize;
         let rows = top.saturating_sub(SPARE_ROWS)..(top + (f64::from(height) / step).ceil() as usize + 1 + SPARE_ROWS).min(view.count);
@@ -489,79 +542,137 @@ impl Ui {
             }
         }
         for child in self.nodes[&id].children.clone() {
-            self.measure(child, max_w, row_height);
+            self.measure(child, Room::up_to([max_w, row_height]));
         }
-        (max_w, height)
+        [max_w, height]
     }
 
-    fn measure(&mut self, id: NodeId, max_w: f32, max_h: f32) -> (f32, f32) {
+    fn share_out(&mut self, flow: &[(NodeId, Claim)], main: usize, gap: f32, inner: Room) -> [f32; 2] {
+        let mut content = [0.0; 2];
+        content[main] = gap * flow.len().saturating_sub(1) as f32;
+        let offer = |most: f32, takes_all: bool| {
+            let mut offer = inner;
+            (offer.most[main], offer.exact[main]) = (most, takes_all && most.is_finite());
+            offer
+        };
+        for claim in [Claim::Fixed, Claim::Shrinks] {
+            for (child, _) in flow.iter().filter(|(_, c)| *c == claim) {
+                let size = self.measure(*child, offer((inner.most[main] - content[main]).max(0.0), false));
+                content[main] += size[main];
+                content[1 - main] = content[1 - main].max(size[1 - main]);
+            }
+        }
+
+        let mut sharing: Vec<_> = flow.iter().filter_map(|(child, c)| if let Claim::Shares(share) = c { Some((*child, *share)) } else { None }).collect();
+        if sharing.len() > 1 {
+            let left = (inner.most[main] - content[main]).max(0.0);
+            for (child, share) in sharing.iter_mut().filter(|(_, s)| !s.takes_all) {
+                share.most = self.measure(*child, Room { size_only: true, ..offer(left, false) })[main];
+            }
+            sharing.sort_by(|(_, a), (_, b)| (a.most / a.weight).total_cmp(&(b.most / b.weight)));
+        }
+        let endless = inner.size_only && inner.most[main].is_infinite();
+        let (mut per_weight, mut weights) = (0f32, 0.0);
+        for (i, (child, share)) in sharing.iter().enumerate() {
+            let left = (inner.most[main] - content[main]).max(0.0);
+            let part = share.weight / sharing[i..].iter().map(|(_, s)| s.weight).sum::<f32>();
+            let size = self.measure(*child, offer(left * part, share.takes_all));
+            if endless && share.takes_all {
+                per_weight = per_weight.max(size[main] / share.weight);
+                weights += share.weight;
+            } else {
+                content[main] += size[main];
+            }
+            content[1 - main] = content[1 - main].max(size[1 - main]);
+        }
+        content[main] += per_weight * weights;
+        content
+    }
+
+    fn measure_flex(&mut self, id: NodeId, mut room: Room) -> [f32; 2] {
+        let node = &self.nodes[&id];
+        let Content::Flex(flex) = &node.content else { return [0.0; 2] };
+        let (axis, gap, padding, stretch, max_width) = (flex.axis, flex.gap, flex.padding, flex.stretch, flex.max_width);
+        let (main, cross) = (axis as usize, 1 - axis as usize);
+        if flex.fill {
+            room.exact = room.most.map(f32::is_finite);
+        }
+        if let Some(width) = flex.width {
+            (room.most[0], room.exact[0]) = (width, true);
+        }
+        room.most[0] = room.most[0].min(max_width);
+        let (floating, flow): (Vec<NodeId>, Vec<NodeId>) = node.children.iter().copied().partition(|c| self.floats(*c));
+        let flow: Vec<_> = flow.into_iter().map(|c| (c, self.claim(c, axis))).collect();
+
+        let mut inner = Room { size_only: room.size_only, ..Room::up_to([0, 1].map(|d| (room.most[d] - 2.0 * padding[d]).max(0.0))) };
+        for child in floating {
+            self.measure(child, inner);
+        }
+        let outer = |content: [f32; 2]| {
+            let [w, h] = room.fit([0, 1].map(|d| content[d] + 2.0 * padding[d]));
+            [w.min(max_width), h]
+        };
+        if stretch && !room.exact[cross] {
+            let natural = self.share_out(&flow, main, gap, Room { size_only: true, ..inner });
+            if room.size_only && natural[cross] <= inner.most[cross] + ROUNDING_SLACK {
+                return outer(natural);
+            }
+            let widest = if cross == 0 { (max_width - 2.0 * padding[0]).max(0.0) } else { f32::INFINITY };
+            inner.most[cross] = natural[cross].min(widest);
+        }
+        inner.exact[cross] = stretch;
+        outer(self.share_out(&flow, main, gap, inner))
+    }
+
+    fn measure(&mut self, id: NodeId, room: Room) -> [f32; 2] {
+        let max_w = room.most[0];
         let children = self.nodes[&id].children.clone();
         let node = self.nodes.get_mut(&id).expect("mounted");
         let size = match &mut node.content {
             Content::Text { view, lines } => {
                 *lines = self.text.wrap(&view.content, view.size, max_w);
                 let width = lines.iter().map(|l| self.text.run(l, view.size).width).fold(0.0, f32::max);
-                (width, lines.len() as f32 * view.size * LINE_HEIGHT)
+                room.fit([width, lines.len() as f32 * view.size * LINE_HEIGHT])
             }
             Content::Input { view, editor, scroll, native } => {
                 if view.on_change.is_some() && editor.composing.is_none() && editor.text != view.value {
                     editor.replace_text(&view.value);
                 }
-                let width = view.width.min(max_w);
-                if !*native {
+                let mut size = room.fit([INPUT_WIDTH.min(max_w), INPUT_HEIGHT]);
+                size[0] = view.width.map_or(size[0], |w| w.min(max_w));
+                if !*native && !room.size_only {
                     let run = self.text.run(&editor.text, INPUT_FONT);
-                    let (room, caret) = ((width - 2.0 * INPUT_PADDING - CARET_WIDTH).max(0.0), run.x_at(editor.caret));
+                    let (room, caret) = ((size[0] - 2.0 * INPUT_PADDING - CARET_WIDTH).max(0.0), run.x_at(editor.caret));
                     *scroll = scroll.clamp((caret - room).max(0.0), caret).min((run.width - room).max(0.0));
                 }
-                (width, INPUT_HEIGHT)
+                size
             }
             Content::Component { .. } | Content::Themed(_) => {
-                children.iter().map(|c| self.measure(*c, max_w, max_h)).fold((0f32, 0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+                children.iter().map(|c| self.measure(*c, room)).fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
             }
             Content::Scroll { view, .. } => {
-                let most = if max_h.is_finite() { max_h } else { self.height };
-                let most = view.height.unwrap_or(most).min(most);
-                let (w, h) = children.first().map_or((0.0, 0.0), |c| self.measure(*c, max_w, f32::INFINITY));
-                if let Some(Node { content: Content::Scroll { scroller, .. }, .. }) = self.nodes.get_mut(&id) {
-                    scroller.fit(h.min(most), f64::from(h));
+                let set = view.height;
+                let inside = Room { most: [max_w, f32::INFINITY], exact: [room.exact[0], false], ..room };
+                let [w, h] = children.first().map_or([0.0; 2], |c| self.measure(*c, inside));
+                let height = room.scrolling_height(set, self.height, h);
+                if let (false, Some(scroller)) = (room.size_only, self.scroller_mut(id)) {
+                    scroller.fit(height, f64::from(h));
                 }
-                (w, h.min(most))
+                [room.fit([w, h])[0], height]
             }
-            Content::List { .. } => self.measure_list(id, max_w, max_h),
+            Content::List { .. } => self.measure_list(id, room),
+            Content::Layer(_) if room.size_only => [0.0; 2],
             Content::Layer(_) => {
-                let room = (self.width - 2.0 * WINDOW_MARGIN, self.height - 2.0 * WINDOW_MARGIN);
+                let room = Room::up_to([self.width, self.height].map(|all| (all - 2.0 * WINDOW_MARGIN).max(0.0)));
                 children.iter().for_each(|c| {
-                    self.measure(*c, room.0.max(0.0), room.1.max(0.0));
+                    self.measure(*c, room);
                 });
-                (0.0, 0.0)
+                [0.0; 2]
             }
-            Content::Flex(flex) => {
-                let (axis, gap, [px, py], fill) = (flex.axis, flex.gap, flex.padding, flex.fill);
-                let (inner_w, inner_h) = ((max_w - 2.0 * px).max(0.0), (max_h - 2.0 * py).max(0.0));
-                let (floating, flow): (Vec<NodeId>, Vec<NodeId>) = children.iter().copied().partition(|c| self.floats(*c));
-                floating.into_iter().for_each(|c| {
-                    self.measure(c, inner_w, inner_h);
-                });
-                let (last, first): (Vec<NodeId>, Vec<NodeId>) = flow.iter().copied().partition(|c| self.takes_the_rest(*c));
-                let (mut main, mut cross) = (gap * flow.len().saturating_sub(1) as f32, 0f32);
-                let shares = std::iter::repeat_n(1, first.len()).chain((1..=last.len()).rev());
-                for (child, share) in first.iter().chain(&last).zip(shares) {
-                    let room = |all: f32| (all - main).max(0.0) / share as f32;
-                    let (w, h) = match axis {
-                        Axis::Row => self.measure(*child, room(inner_w), inner_h),
-                        Axis::Column => self.measure(*child, inner_w, room(inner_h)),
-                    };
-                    let (m, c) = if axis == Axis::Row { (w, h) } else { (h, w) };
-                    main += m;
-                    cross = cross.max(c);
-                }
-                let (w, h) = if axis == Axis::Row { (main, cross) } else { (cross, main) };
-                let own = (w + 2.0 * px, h + 2.0 * py);
-                if fill { (max_w, if max_h.is_finite() { max_h } else { own.1 }) } else { own }
-            }
+            Content::Flex(_) => self.measure_flex(id, room),
         };
         let rect = &mut self.nodes.get_mut(&id).expect("mounted").rect;
-        (rect.w, rect.h) = size;
+        [rect.w, rect.h] = size;
         size
     }
 
