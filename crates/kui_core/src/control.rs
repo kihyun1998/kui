@@ -1,0 +1,224 @@
+use crate::{
+    brush::Brush,
+    scene::{Color, Rect},
+    text::Style,
+    theme::Theme,
+    view::{FONT_SIZE, LINE_HEIGHT, TabList, Toggle, ToggleKind, Weight},
+};
+
+pub(crate) const LABEL: Style = Style { size: FONT_SIZE, weight: Weight::Medium };
+const LABEL_GAP: f32 = 10.0;
+const TOGGLE_HEIGHT: f32 = 32.0;
+const TOGGLE_RADIUS: f32 = 8.0;
+const OUTLINE: f32 = 1.25;
+const BOX: f32 = 17.0;
+const BOX_RADIUS: f32 = 5.2;
+const TRACK: [f32; 2] = [40.0, 23.0];
+const KNOB: f32 = 17.0;
+const KNOB_MARGIN: f32 = 3.0;
+const KNOB_STRETCH: f32 = 5.0;
+const TAB_HEIGHT: f32 = 34.0;
+const TAB_PADDING: f32 = 18.0;
+const TAB_RADIUS: f32 = 10.0;
+const LIST_PADDING: f32 = 3.0;
+
+/// A press on a part of a control that can be dragged. It becomes a drag once the pointer has gone far enough.
+#[derive(Clone, Copy)]
+pub(crate) struct Grip {
+    pressed_at: f32,
+    start: f32,
+    per_pixel: f32,
+    within: [f32; 2],
+    /// Where the part is now, once it is dragged.
+    pub at: Option<f32>,
+}
+
+impl Grip {
+    const SLACK: f32 = 4.0;
+
+    fn new(x: f32, start: f32, per_pixel: f32, within: [f32; 2]) -> Self {
+        Self { pressed_at: x, start, per_pixel, within, at: None }
+    }
+
+    pub fn move_to(&mut self, x: f32) {
+        let by = x - self.pressed_at;
+        if self.at.is_some() || by.abs() >= Self::SLACK {
+            self.at = Some((self.start + by * self.per_pixel).clamp(self.within[0], self.within[1]));
+        }
+    }
+}
+
+/// The state a control is drawn in, each part from 0 to 1 and somewhere between while it moves.
+#[derive(Clone, Copy)]
+pub(crate) struct Feel {
+    pub on: f32,
+    pub hover: f32,
+    pub press: f32,
+    pub ringed: bool,
+}
+
+impl ToggleKind {
+    fn mark_size(self) -> [f32; 2] {
+        match self {
+            Self::Checkbox => [BOX; 2],
+            Self::Switch => TRACK,
+        }
+    }
+
+    pub fn room_for_label(self, width: f32) -> f32 {
+        (width - self.mark_size()[0] - LABEL_GAP).max(0.0)
+    }
+
+    pub fn size_around(self, label: [f32; 2]) -> [f32; 2] {
+        [label[0] + LABEL_GAP + self.mark_size()[0], label[1].max(TOGGLE_HEIGHT)]
+    }
+
+    /// Takes hold of the knob of a switch, which is `on` of the way over.
+    pub fn grip(self, r: Rect, x: f32, y: f32, on: f32) -> Option<Grip> {
+        (self == Self::Switch && self.mark(r).contains(x, y)).then(|| Grip::new(x, on, 1.0 / KNOB, [0.0, 1.0]))
+    }
+
+    fn mark(self, r: Rect) -> Rect {
+        let [w, h] = self.mark_size();
+        let x = match self {
+            Self::Checkbox => r.x,
+            Self::Switch => r.x + r.w - w,
+        };
+        Rect { x, y: r.y + (r.h - h) / 2.0, w, h }
+    }
+}
+
+/// Whether a knob let go at `at` with `speed` goes on to the side that is on.
+pub(crate) fn knob_lands_on(at: f32, speed: f32) -> bool {
+    const THROW: f32 = 0.06;
+    at + speed * THROW > 0.5
+}
+
+pub(crate) fn paint_toggle(brush: &mut Brush, toggle: &Toggle, lines: &[String], r: Rect, feel: Feel, theme: &Theme, ground: Color) {
+    if feel.ringed {
+        brush.scene.ring(brush.snap(r), TOGGLE_RADIUS, theme.accent, ground);
+    }
+    let x = match toggle.kind {
+        ToggleKind::Checkbox => r.x + BOX + LABEL_GAP,
+        ToggleKind::Switch => r.x,
+    };
+    let step = LABEL.size * LINE_HEIGHT;
+    let first = r.y + (r.h - step * (lines.len() as f32 - 1.0)) / 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        brush.line(line, LABEL, theme.text, x, first + step * i as f32);
+    }
+    let mark = brush.snap(toggle.kind.mark(r));
+    let on = feel.on.clamp(0.0, 1.0);
+    let outline = theme.control_outline.mix(theme.text, feel.hover * 0.6).mix(theme.accent, on);
+    match toggle.kind {
+        ToggleKind::Checkbox => paint_box(brush, mark, Feel { on, ..feel }, outline, theme, ground),
+        ToggleKind::Switch => paint_track(brush, mark, Feel { on, ..feel }, outline, theme),
+    }
+}
+
+fn paint_box(brush: &mut Brush, r: Rect, feel: Feel, outline: Color, theme: &Theme, ground: Color) {
+    let shrunk = |scale: f32| r.inset(BOX * (1.0 - scale) / 2.0, BOX * (1.0 - scale) / 2.0);
+    let pressed = 1.0 - 0.07 * feel.press;
+    brush.scene.outlined(shrunk(pressed), BOX_RADIUS, OUTLINE, outline, ground);
+    if feel.on > 0.0 {
+        brush.scene.rect(shrunk(pressed * (0.82 + 0.18 * feel.on)), BOX_RADIUS, theme.accent.alpha((feel.on * 2.5).min(1.0)));
+        brush.tick(r, feel.on, theme.on_accent.alpha((feel.on * 6.0).min(1.0)));
+    }
+}
+
+fn paint_track(brush: &mut Brush, r: Rect, feel: Feel, outline: Color, theme: &Theme) {
+    brush.scene.outlined(r, r.h / 2.0, OUTLINE, outline, theme.border.mix(theme.accent, feel.on));
+    let stretch = KNOB_STRETCH * feel.press;
+    let x = r.x + KNOB_MARGIN + feel.on * (KNOB - stretch);
+    let knob = Rect { x, y: r.y + KNOB_MARGIN, w: KNOB + stretch, h: KNOB };
+    let radius = KNOB / 2.0;
+    brush.scene.shadow(Rect { y: knob.y + 3.0, ..knob }, radius, 7.0, theme.shadow.alpha(0.1));
+    brush.scene.shadow(Rect { y: knob.y + 1.0, ..knob }, radius, 2.0, theme.shadow.alpha(0.2));
+    brush.scene.outlined(knob.inset(-0.5, -0.5), radius + 0.5, 0.5, theme.shadow.alpha(0.12), theme.on_accent);
+}
+
+/// The tabs of a list from left to right, each with its start inside the list and its width.
+#[derive(Default)]
+pub(crate) struct TabRow(Vec<[f32; 2]>);
+
+impl TabRow {
+    pub fn new(names: impl Iterator<Item = f32>) -> Self {
+        let mut x = LIST_PADDING;
+        let place = |name: f32| {
+            let w = name.ceil() + 2.0 * TAB_PADDING;
+            x += w;
+            [x - w, w]
+        };
+        Self(names.map(place).collect())
+    }
+
+    pub fn size(&self) -> [f32; 2] {
+        [self.0.iter().map(|t| t[1]).sum::<f32>() + 2.0 * LIST_PADDING, TAB_HEIGHT + 2.0 * LIST_PADDING]
+    }
+
+    pub fn tab_size(&self, i: usize) -> [f32; 2] {
+        [self.0[i][1], TAB_HEIGHT]
+    }
+
+    pub fn tab_place(&self, i: usize) -> [f32; 2] {
+        [self.0[i][0], LIST_PADDING]
+    }
+
+    /// Where the marker is when it rests on a tab.
+    pub fn marker_on(&self, i: usize) -> Option<[f32; 2]> {
+        self.0.get(i).copied()
+    }
+
+    fn middles(&self) -> impl Iterator<Item = f32> {
+        self.0.iter().map(|[x, w]| x + w / 2.0)
+    }
+
+    /// Which tab `middle` is over, with the part of the way to the next one.
+    fn position(&self, middle: f32) -> f32 {
+        let after = self.middles().take_while(|m| *m <= middle).count();
+        let (Some(before), Some(next)) = (after.checked_sub(1), self.middles().nth(after)) else { return after.saturating_sub(1) as f32 };
+        let start = self.0[before][0] + self.0[before][1] / 2.0;
+        before as f32 + (middle - start) / (next - start)
+    }
+
+    /// The marker around `middle`, as wide as the tabs beside it.
+    pub fn marker_around(&self, middle: f32) -> [f32; 2] {
+        let position = self.position(middle);
+        let (i, part) = (position as usize, position.fract());
+        let w = self.0[i][1];
+        let w = w + (self.0.get(i + 1).map_or(w, |t| t[1]) - w) * part;
+        [middle - w / 2.0, w]
+    }
+
+    pub fn grip(&self, [marker_x, marker_w]: [f32; 2], x: f32) -> Option<Grip> {
+        let within = [self.middles().next()?, self.middles().last()?];
+        Some(Grip::new(x, marker_x + marker_w / 2.0, 1.0, within))
+    }
+
+    /// The tab a marker goes on to when it is let go around `middle` with `speed`, that of its start and its width.
+    pub fn lands_on(&self, middle: f32, speed: [f32; 2]) -> usize {
+        const THROW: f32 = 0.08;
+        let to = middle + (speed[0] + speed[1] / 2.0) * THROW;
+        let away = |m: &(usize, f32)| (m.1 - to).abs();
+        self.middles().enumerate().min_by(|a, b| away(a).total_cmp(&away(b))).map_or(0, |(i, _)| i)
+    }
+}
+
+pub(crate) fn paint_tabs(brush: &mut Brush, list: &TabList, row: &TabRow, r: Rect, marker: [f32; 2], ringed: bool, theme: &Theme) {
+    let r = brush.snap(r);
+    brush.scene.outlined(r, TAB_RADIUS + LIST_PADDING, 1.0, theme.border.over(theme.well), theme.well);
+    let (Some(first), Some(last)) = (row.0.first(), row.0.last()) else { return };
+    let start = marker[0].max(first[0]);
+    let end = (marker[0] + marker[1]).min(last[0] + last[1]);
+    let body = Rect { x: r.x + start, y: r.y + LIST_PADDING, w: end - start, h: TAB_HEIGHT };
+    if ringed {
+        brush.scene.ring(body, TAB_RADIUS, theme.accent, theme.well);
+    }
+    brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, TAB_RADIUS, 2.0, theme.shadow.alpha(0.07));
+    brush.scene.outlined(body.inset(-1.0, -1.0), TAB_RADIUS + 1.0, 1.0, theme.border.over(theme.well), theme.surface);
+    let position = row.position((start + end) / 2.0);
+    for (i, (name, [x, _])) in list.names.iter().zip(&row.0).enumerate() {
+        let near = (1.0 - (position - i as f32).abs()).max(0.0);
+        brush.line(name, LABEL, theme.secondary.mix(theme.accent_text, near), r.x + x + TAB_PADDING, r.y + r.h / 2.0);
+    }
+}

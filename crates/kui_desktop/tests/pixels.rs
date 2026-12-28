@@ -1,12 +1,14 @@
-use kui_core::{Color, Ui, column, text};
+use kui_core::{Color, Theme, Ui, column, text, themed};
 use kui_desktop::render_to_pixels;
 
-const FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansKR-counter.ttf");
+const FONT: &[u8] = include_bytes!("../../../assets/fonts/KuiSans-counter.ttf");
 
 #[test]
 fn draws_shapes_and_text_in_their_place() {
     let red = Color::rgb(255, 0, 0);
-    let mut ui = Ui::new(column(column(text("한글").size(40.0).color(Color::WHITE)).center().fill().background(red).radius(20.0)).padding(20.0).fill(), vec![FONT.to_vec()]);
+    let theme = Theme { background: Color::rgb(246, 247, 249), ..Theme::light() };
+    let label = column(text("한글").size(40.0).color(Color::WHITE)).center().fill().background(red).radius(20.0);
+    let mut ui = Ui::new(themed(theme, column(label).padding(20.0).fill()), vec![FONT.to_vec()]);
     let (w, h) = (400usize, 300usize);
     let pixels = render_to_pixels(&mut ui, w as u32, h as u32, 2.0);
     let at = |x: usize, y: usize| <[u8; 4]>::try_from(&pixels[(y * w + x) * 4..][..4]).unwrap();

@@ -12,6 +12,11 @@ use winit::{
 pub const TAB: (&str, u16) = ("\t", 48);
 pub const ENTER: (&str, u16) = ("\r", 36);
 pub const ESCAPE: (&str, u16) = ("\u{1b}", 53);
+pub const SPACE: (&str, u16) = (" ", 49);
+pub const LEFT: (&str, u16) = ("\u{f702}", 123);
+pub const RIGHT: (&str, u16) = ("\u{f703}", 124);
+pub const HOME: (&str, u16) = ("\u{f729}", 115);
+pub const END: (&str, u16) = ("\u{f72b}", 119);
 
 /// Where a trackpad scroll comes from.
 #[derive(Clone, Copy)]
@@ -19,6 +24,12 @@ pub enum Glide {
     Fingers,
     Begins,
     GoesOn,
+}
+
+/// How many of the places a thing was drawn at are between the two ends.
+pub fn on_the_way(places: &[f32]) -> usize {
+    let ends = [places.iter().copied().fold(f32::MAX, f32::min), places.iter().copied().fold(f32::MIN, f32::max)];
+    places.iter().filter(|x| ends.iter().all(|e| (*x - e).abs() > 2.0)).count()
 }
 
 /// Uses one window the way a person does, and reads what is on its screen.
@@ -61,10 +72,28 @@ impl<'a> Hand<'a> {
     }
 
     pub fn click(&self, x: f32, y: f32) {
+        self.mouse(&[NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp], x, y);
+    }
+
+    /// Presses the mouse at a point and keeps it down.
+    pub fn take(&self, x: f32, y: f32) {
+        self.mouse(&[NSEventType::MouseMoved, NSEventType::LeftMouseDown], x, y);
+    }
+
+    /// Moves the mouse while it is down.
+    pub fn pull(&self, x: f32, y: f32) {
+        self.mouse(&[NSEventType::LeftMouseDragged], x, y);
+    }
+
+    pub fn let_go(&self, x: f32, y: f32) {
+        self.mouse(&[NSEventType::LeftMouseUp], x, y);
+    }
+
+    fn mouse(&self, kinds: &[NSEventType], x: f32, y: f32) {
         let at = NSPoint::new(x.into(), (self.height() - y).into());
-        for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        for kind in kinds {
             Self::post(NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind,
+                *kind,
                 at,
                 NSEventModifierFlags::empty(),
                 0.0,
@@ -122,6 +151,10 @@ impl<'a> Hand<'a> {
         unsafe {
             let _: () = msg_send![self.view(), scrollWheel: &*event];
         }
+    }
+
+    pub fn find(&self, role: Role, label: &str) -> &Semantics {
+        self.screen.iter().find(|s| s.role == role && s.label == label).unwrap_or_else(|| panic!("{label} is on screen"))
     }
 
     pub fn shows(&self, role: Role) -> bool {

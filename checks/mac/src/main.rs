@@ -1,6 +1,12 @@
 //! Checks an example in a real Mac window, with macOS events made inside the app. See `docs/agents/checks.md`.
 
 #[cfg(target_os = "macos")]
+mod controls;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../../examples/controls/src/main.rs"]
+mod example_controls;
+#[cfg(target_os = "macos")]
 #[allow(dead_code)]
 #[path = "../../../examples/list/src/main.rs"]
 mod example_list;
@@ -22,11 +28,12 @@ mod scroll;
 #[cfg(target_os = "macos")]
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("controls") => controls::run(),
         Some("list") => list::run(),
         Some("motion") => motion::run(),
         Some("scroll") => scroll::run(),
         _ => {
-            eprintln!("usage: cargo check-mac <list|motion|scroll>");
+            eprintln!("usage: cargo check-mac <controls|list|motion|scroll>");
             std::process::exit(2);
         }
     }

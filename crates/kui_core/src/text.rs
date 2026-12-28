@@ -1,12 +1,15 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use harfrust::{Buffer, Font, ShapeOptions, ShaperFont, shape};
-use skrifa::{DrawMemory, GlyphId, ScalerFont, font::glyph::outline::PathSink};
+use skrifa::{DrawMemory, GlyphId, ScalerFont, Tag, font::glyph::outline::PathSink};
 
-use crate::scene::{ATLAS_SIZE, DirtyRows};
+use crate::{
+    scene::{ATLAS_SIZE, DirtyRows},
+    view::{LINE_HEIGHT, Weight},
+};
 
 pub(crate) struct Glyph {
-    pub font: usize,
+    pub face: usize,
     pub id: u32,
     pub x: f32,
     /// Where the text this glyph draws starts.
@@ -43,22 +46,31 @@ pub(crate) struct Cell {
     pub top: f32,
 }
 
+/// The size and weight of a piece of text.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Style {
+    pub size: f32,
+    pub weight: Weight,
+}
+
+/// A font at one weight.
 struct Face {
     font: Font,
     units_per_em: f32,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct CellKey {
-    font: usize,
-    glyph: u32,
-    size_bits: u32,
-    phase: u8,
+enum CellKey {
+    Glyph { face: usize, glyph: u32, size_bits: u32, phase: u8 },
+    Tick { unit_bits: u32 },
 }
 
+type RunKey = (u32, Weight, String);
+
 pub(crate) struct Text {
+    /// For each font, one for each weight.
     faces: Vec<Face>,
-    runs: BTreeMap<(u32, String), Rc<Run>>,
+    runs: BTreeMap<RunKey, Rc<Run>>,
     cells: BTreeMap<CellKey, Cell>,
     pub atlas: Vec<u8>,
     dirty: Option<DirtyRows>,
@@ -75,20 +87,22 @@ struct Pen {
 }
 
 const START: Pen = Pen { x: 1, y: 1, row_height: 0 };
+const WEIGHT_AXIS: Tag = Tag::new(b"wght");
 const MAX_RUNS: usize = 4096;
 pub(crate) const PHASES: u8 = 4;
 pub(crate) const ROUNDING_SLACK: f32 = 0.01;
 
 impl Text {
     pub fn new(fonts: Vec<Vec<u8>>) -> Self {
-        let faces = fonts
-            .into_iter()
-            .map(|data| {
-                let units_per_em = units_per_em(&data).expect("a font passed to kui must have a `head` table");
-                let font = Font::new(data, 0).expect("a font passed to kui must be OpenType or TrueType");
-                Face { font, units_per_em }
-            })
-            .collect();
+        let mut faces = Vec::new();
+        for data in fonts {
+            let units_per_em = units_per_em(&data).expect("a font passed to kui must have a `head` table");
+            let font = Font::new(data, 0).expect("a font passed to kui must be OpenType or TrueType");
+            for weight in Weight::ALL {
+                let font = font.instance_builder().variations([(WEIGHT_AXIS, f32::from(weight.number()))]).build();
+                faces.push(Face { font, units_per_em });
+            }
+        }
         Self {
             faces,
             runs: BTreeMap::new(),
@@ -108,16 +122,16 @@ impl Text {
         self.dirty = Some(DirtyRows { start: 0, end: ATLAS_SIZE });
     }
 
-    fn face_for(&self, c: char) -> usize {
-        self.faces.iter().position(|f| f.font.charmap().map_unicode(c).is_some()).unwrap_or(0)
+    fn family_for(&self, c: char) -> usize {
+        self.faces.chunks(Weight::ALL.len()).position(|faces| faces[0].font.charmap().map_unicode(c).is_some()).unwrap_or(0)
     }
 
-    pub fn run(&mut self, text: &str, size: f32) -> Rc<Run> {
-        let key = (size.to_bits(), text.to_string());
+    pub fn run(&mut self, text: &str, style: Style) -> Rc<Run> {
+        let key = run_key(text, style);
         if let Some(run) = self.runs.get(&key) {
             return run.clone();
         }
-        let run = Rc::new(self.shape(text, size));
+        let run = Rc::new(self.shape(text, style));
         if self.runs.len() >= MAX_RUNS {
             self.runs.clear();
         }
@@ -126,11 +140,11 @@ impl Text {
     }
 
     /// [`Run::x_at`] for a line that was already shaped.
-    pub fn cached_x(&self, text: &str, size: f32, byte: usize) -> Option<f32> {
-        self.runs.get(&(size.to_bits(), text.to_string())).map(|run| run.x_at(byte))
+    pub fn cached_x(&self, text: &str, style: Style, byte: usize) -> Option<f32> {
+        self.runs.get(&run_key(text, style)).map(|run| run.x_at(byte))
     }
 
-    fn shape(&self, text: &str, size: f32) -> Run {
+    fn shape(&self, text: &str, style: Style) -> Run {
         let mut run = Run::default();
         if self.faces.is_empty() {
             return run;
@@ -138,17 +152,18 @@ impl Text {
         let mut start = 0;
         let mut chars = text.char_indices().peekable();
         while let Some((_, c)) = chars.next() {
-            let font = self.face_for(c);
-            while chars.next_if(|(_, next)| self.face_for(*next) == font).is_some() {}
+            let family = self.family_for(c);
+            while chars.next_if(|(_, next)| self.family_for(*next) == family).is_some() {}
             let end = chars.peek().map_or(text.len(), |(at, _)| *at);
-            let face = &self.faces[font];
+            let at = family * Weight::ALL.len() + style.weight as usize;
+            let face = &self.faces[at];
             let mut buffer = Buffer::new();
             buffer.push_str(&text[start..end]);
             buffer.guess_segment_properties();
             shape(&ShaperFont::new(&face.font), &mut buffer, ShapeOptions::new()).expect("the default shaper accepts any text");
-            let k = size / face.units_per_em;
+            let k = style.size / face.units_per_em;
             for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
-                run.glyphs.push(Glyph { font, id: info.glyph_id, x: run.width + pos.x_offset as f32 * k, byte: start + info.cluster as usize });
+                run.glyphs.push(Glyph { face: at, id: info.glyph_id, x: run.width + pos.x_offset as f32 * k, byte: start + info.cluster as usize });
                 run.width += pos.x_advance as f32 * k;
             }
             start = end;
@@ -156,14 +171,22 @@ impl Text {
         run
     }
 
+    /// [`wrap`](Self::wrap), with the size of all lines together.
+    pub fn block(&mut self, text: &str, style: Style, max: f32) -> (Vec<String>, [f32; 2]) {
+        let lines = self.wrap(text, style, max);
+        let width = lines.iter().map(|l| self.run(l, style).width).fold(0.0, f32::max);
+        let height = lines.len() as f32 * style.size * LINE_HEIGHT;
+        (lines, [width, height])
+    }
+
     /// Breaks text into lines no wider than `max`, at spaces, or inside a word that is too long on its own.
-    pub fn wrap(&mut self, text: &str, size: f32, max: f32) -> Vec<String> {
+    fn wrap(&mut self, text: &str, style: Style, max: f32) -> Vec<String> {
         let max = max + ROUNDING_SLACK;
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
             let mut line = String::new();
             for word in paragraph.split_inclusive(' ') {
-                if self.run(format!("{line}{word}").trim_end(), size).width <= max {
+                if self.run(format!("{line}{word}").trim_end(), style).width <= max {
                     line.push_str(word);
                     continue;
                 }
@@ -172,7 +195,7 @@ impl Text {
                 }
                 for c in word.chars() {
                     line.push(c);
-                    if line.chars().count() > 1 && self.run(line.trim_end(), size).width > max {
+                    if line.chars().count() > 1 && self.run(line.trim_end(), style).width > max {
                         line.pop();
                         lines.push(std::mem::replace(&mut line, c.to_string()));
                     }
@@ -186,16 +209,27 @@ impl Text {
         lines
     }
 
-    pub fn cell(&mut self, font: usize, glyph: u32, size: f32, phase: u8) -> Cell {
-        let key = CellKey { font, glyph, size_bits: size.to_bits(), phase };
+    pub fn cell(&mut self, face: usize, glyph: u32, size: f32, phase: u8) -> Cell {
+        let key = CellKey::Glyph { face, glyph, size_bits: size.to_bits(), phase };
         if let Some(cell) = self.cells.get(&key) {
             return *cell;
         }
         let mut path = Lines::default();
-        if let Some(outline) = ScalerFont::unhinted(self.faces[font].font.clone(), Some(size)).outline(GlyphId::new(glyph)) {
+        if let Some(outline) = ScalerFont::unhinted(self.faces[face].font.clone(), Some(size)).outline(GlyphId::new(glyph)) {
             let _ = outline.draw(DrawMemory::Scratch, &mut path);
         }
         let cell = self.rasterize(&path.segs, f32::from(phase) / f32::from(PHASES));
+        self.cells.insert(key, cell);
+        cell
+    }
+
+    /// The check mark, with `unit` pixels for each unit of its box. It hangs from the top left corner of the box.
+    pub fn tick(&mut self, unit: f32) -> Cell {
+        let key = CellKey::Tick { unit_bits: unit.to_bits() };
+        if let Some(cell) = self.cells.get(&key) {
+            return *cell;
+        }
+        let cell = self.rasterize(&tick_outline(unit), 0.0);
         self.cells.insert(key, cell);
         cell
     }
@@ -250,6 +284,10 @@ impl Text {
     }
 }
 
+fn run_key(text: &str, style: Style) -> RunKey {
+    (style.size.to_bits(), style.weight, text.to_string())
+}
+
 fn units_per_em(data: &[u8]) -> Option<f32> {
     let u16_at = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
     let u32_at = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
@@ -257,6 +295,51 @@ fn units_per_em(data: &[u8]) -> Option<f32> {
     let tables = u16_at(base + 4)? as usize;
     let head = (0..tables).map(|i| base + 12 + i * 16).find(|at| data.get(*at..at + 4) == Some(b"head"))?;
     u16_at(u32_at(head + 8)? + 18).map(f32::from)
+}
+
+/// The side of the square a check mark is drawn in.
+pub(crate) const TICK_BOX: f32 = 18.0;
+const TICK: [[f32; 2]; 3] = [[4.6, 9.3], [7.7, 12.3], [13.5, 6.0]];
+const TICK_HALF_WIDTH: f32 = 0.95;
+
+fn tick_lengths() -> [f32; 2] {
+    [0, 1].map(|i| (TICK[i + 1][0] - TICK[i][0]).hypot(TICK[i + 1][1] - TICK[i][1]))
+}
+
+/// How far to the right a check mark reaches when `share` of its length is drawn.
+pub(crate) fn tick_end(share: f32) -> f32 {
+    let [down, up] = tick_lengths();
+    let at = share * (down + up);
+    let x = if at < down { TICK[0][0] + (TICK[1][0] - TICK[0][0]) * at / down } else { TICK[1][0] + (TICK[2][0] - TICK[1][0]) * (at - down) / up };
+    x + TICK_HALF_WIDTH
+}
+
+/// One line around the check mark, with round ends and a round corner. Up is positive, as in a glyph.
+fn tick_outline(unit: f32) -> Vec<[f32; 4]> {
+    use std::f32::consts::PI;
+    const ARC_STEPS: u8 = 12;
+    let [a, b, c] = TICK;
+    let [down, up] = tick_lengths();
+    let normal = |from: [f32; 2], to: [f32; 2], length: f32| [(from[1] - to[1]) / length, (to[0] - from[0]) / length];
+    let (first, second) = (normal(a, b, down), normal(b, c, up));
+    let angle = |n: [f32; 2]| n[1].atan2(n[0]);
+    let mut points = Vec::new();
+    let mut arc = |center: [f32; 2], from: f32, sweep: f32| {
+        for i in 0..=ARC_STEPS {
+            let at = from - sweep * f32::from(i) / f32::from(ARC_STEPS);
+            points.push([center[0] + TICK_HALF_WIDTH * at.cos(), center[1] + TICK_HALF_WIDTH * at.sin()]);
+        }
+    };
+    arc(a, angle(first) + PI, PI);
+    arc(b, angle(first), angle(first) - angle(second));
+    arc(c, angle(second), PI);
+    let inner = TICK_HALF_WIDTH / (1.0 + first[0] * second[0] + first[1] * second[1]);
+    points.push([0, 1].map(|d| b[d] - (first[d] + second[d]) * inner));
+    let mut path = Lines::default();
+    path.move_to(points[0][0] * unit, -points[0][1] * unit);
+    points[1..].iter().for_each(|p| path.line_to(p[0] * unit, -p[1] * unit));
+    path.close();
+    path.segs
 }
 
 /// Adds the signed area a segment covers to each pixel, so a running sum along a row gives coverage.

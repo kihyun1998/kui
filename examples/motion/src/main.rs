@@ -83,5 +83,5 @@ pub fn moves(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(moves).title("kui 움직임").size(560.0, 640.0).font(*include_bytes!("../../../assets/fonts/NotoSansKR-hangul.ttf")).run();
+    App::new(moves).title("kui 움직임").size(560.0, 640.0).font(*include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

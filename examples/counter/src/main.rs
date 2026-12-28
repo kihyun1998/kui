@@ -18,5 +18,5 @@ fn counter(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(counter).title("kui 카운터").font(*include_bytes!("../../../assets/fonts/NotoSansKR-counter.ttf")).run();
+    App::new(counter).title("kui 카운터").font(*include_bytes!("../../../assets/fonts/KuiSans-counter.ttf")).run();
 }

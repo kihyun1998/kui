@@ -1,50 +1,75 @@
 use crate::scene::Color;
 
-/// The colours and corner sizes every component reads.
+/// The colours and measures every component reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub background: Color,
     pub surface: Color,
+    /// A shallow hollow that things lie in, such as the bar behind tabs.
+    pub well: Color,
     pub text: Color,
+    /// Text that comes second, such as a description.
+    pub secondary: Color,
+    /// The quietest text, such as a note or a placeholder.
     pub muted: Color,
+    /// The thin line around a surface.
     pub border: Color,
+    /// The outline of a checkbox or switch that is off.
+    pub control_outline: Color,
+    pub input_outline: Color,
+    pub input_outline_hovered: Color,
     pub accent: Color,
     pub on_accent: Color,
+    /// The accent as a colour for text.
+    pub accent_text: Color,
     pub danger: Color,
     /// What shadows are made of, before their own transparency.
     pub shadow: Color,
     pub control_radius: f32,
     pub panel_radius: f32,
+    /// How wide the band is around an input that has the keyboard. 0 takes it away.
+    pub focus_band: f32,
 }
 
 impl Theme {
     pub const fn light() -> Self {
         Self {
-            background: Color::rgb(246, 247, 249),
+            background: Color::rgb(255, 255, 255),
             surface: Color::rgb(255, 255, 255),
-            text: Color::rgb(23, 26, 33),
-            muted: Color::rgb(95, 103, 118),
-            border: Color::rgb(214, 218, 226),
-            accent: Color::rgb(37, 99, 235),
+            well: Color::rgb(243, 243, 243),
+            text: Color::rgb(20, 20, 20),
+            secondary: Color::rgb(82, 82, 82),
+            muted: Color::rgb(112, 112, 112),
+            border: Color::rgb(232, 232, 232),
+            control_outline: Color::rgb(134, 134, 134),
+            input_outline: Color::rgb(222, 222, 222),
+            input_outline_hovered: Color::rgb(196, 196, 196),
+            accent: Color::rgb(21, 96, 234),
             on_accent: Color::WHITE,
+            accent_text: Color::rgb(21, 96, 234),
             danger: Color::rgb(200, 30, 50),
-            shadow: Color::rgb(13, 20, 51),
-            control_radius: 10.0,
-            panel_radius: 16.0,
+            shadow: Color::rgb(0, 0, 0),
+            control_radius: 11.0,
+            panel_radius: 20.0,
+            focus_band: 2.0,
         }
     }
 
     pub const fn dark() -> Self {
         Self {
-            background: Color::rgb(17, 19, 24),
-            surface: Color::rgb(29, 32, 40),
-            text: Color::rgb(236, 238, 243),
-            muted: Color::rgb(155, 163, 178),
-            border: Color::rgb(58, 63, 76),
-            accent: Color::rgb(52, 105, 230),
-            on_accent: Color::WHITE,
+            background: Color::rgb(12, 12, 13),
+            surface: Color::rgb(22, 22, 23),
+            well: Color::rgb(28, 28, 30),
+            text: Color::rgb(240, 240, 240),
+            secondary: Color::rgb(183, 183, 183),
+            muted: Color::rgb(146, 146, 146),
+            border: Color::rgb(41, 41, 43),
+            control_outline: Color::rgb(118, 118, 118),
+            input_outline: Color::rgb(51, 51, 54),
+            input_outline_hovered: Color::rgb(76, 76, 80),
+            accent: Color::rgb(43, 109, 240),
+            accent_text: Color::rgb(127, 173, 255),
             danger: Color::rgb(248, 113, 125),
-            shadow: Color::rgb(0, 0, 0),
             ..Self::light()
         }
     }
@@ -61,11 +86,17 @@ impl Default for Theme {
 pub enum Token {
     Background,
     Surface,
+    Well,
     Text,
+    Secondary,
     Muted,
     Border,
+    ControlOutline,
+    InputOutline,
+    InputOutlineHovered,
     Accent,
     OnAccent,
+    AccentText,
     Danger,
 }
 
@@ -95,11 +126,17 @@ impl Paint {
             Self::Theme(token) => match token {
                 Token::Background => theme.background,
                 Token::Surface => theme.surface,
+                Token::Well => theme.well,
                 Token::Text => theme.text,
+                Token::Secondary => theme.secondary,
                 Token::Muted => theme.muted,
                 Token::Border => theme.border,
+                Token::ControlOutline => theme.control_outline,
+                Token::InputOutline => theme.input_outline,
+                Token::InputOutlineHovered => theme.input_outline_hovered,
                 Token::Accent => theme.accent,
                 Token::OnAccent => theme.on_accent,
+                Token::AccentText => theme.accent_text,
                 Token::Danger => theme.danger,
             },
         }
@@ -139,20 +176,41 @@ mod tests {
         0.2126 * f(c.0[0]) + 0.7152 * f(c.0[1]) + 0.0722 * f(c.0[2])
     }
 
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
     #[test]
     fn text_meets_the_wcag_aa_contrast() {
         for (name, t) in [("light", Theme::light()), ("dark", Theme::dark())] {
             for (pair, a, b) in [
                 ("text on background", t.text, t.background),
                 ("text on surface", t.text, t.surface),
+                ("text on well", t.text, t.well),
+                ("background on text", t.background, t.text),
+                ("secondary on background", t.secondary, t.background),
+                ("secondary on surface", t.secondary, t.surface),
+                ("secondary on well", t.secondary, t.well),
                 ("muted on background", t.muted, t.background),
                 ("muted on surface", t.muted, t.surface),
                 ("on_accent on accent", t.on_accent, t.accent),
+                ("accent_text on background", t.accent_text, t.background),
+                ("accent_text on surface", t.accent_text, t.surface),
                 ("danger on surface", t.danger, t.surface),
             ] {
-                let (a, b) = (luminance(a), luminance(b));
-                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                let ratio = contrast(a, b);
                 assert!(ratio >= 4.5, "{name}: {pair} is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_outline_of_a_control_meets_the_wcag_contrast_for_controls() {
+        for (name, t) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            for (behind, color) in [("background", t.background), ("surface", t.surface)] {
+                let ratio = contrast(t.control_outline, color);
+                assert!(ratio >= 3.0, "{name}: on {behind} it is {ratio:.2}");
             }
         }
     }

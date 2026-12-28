@@ -1,14 +1,17 @@
 use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 
 use crate::{
+    brush::{Brush, snap},
+    control::{Feel, Grip, LABEL, TabRow, knob_lands_on, paint_tabs, paint_toggle},
     edit::{Edit, Editor, floor_boundary},
     motion::{Animation, Around, Inside, Spot, Travel},
-    scene::{ATLAS_SIZE, Color, Frame, Rect, Scene},
+    scene::{Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
+    spring::{REST_PIXELS, REST_UNIT},
     state::{self, Cell, Cx},
-    text::{PHASES, ROUNDING_SLACK, Text},
+    text::{ROUNDING_SLACK, Style, Text},
     theme::Theme,
-    view::{self, Align, Axis, Element, Flex, Kind, Look, Placement, Render, View},
+    view::{self, Align, Axis, Element, FONT_SIZE, Flex, Kind, LINE_HEIGHT, Look, Placement, Press, Render, ToggleKind, View, Weight},
 };
 
 pub type NodeId = u64;
@@ -18,6 +21,13 @@ pub enum Role {
     Text,
     Button,
     Input,
+    Checkbox,
+    Switch,
+    /// The names of a tab set. Each names it as `container`.
+    TabList,
+    Tab,
+    /// What the chosen tab shows. What is inside names it as `container`.
+    TabPanel,
     /// An area that scrolls. What is inside names it as `container`.
     Scroll,
     /// A layer above the window. What is inside names it as `container`.
@@ -33,17 +43,33 @@ pub struct Semantics {
     pub role: Role,
     pub label: String,
     pub rect: Rect,
-    /// Text size in logical pixels, or 0 for a button.
+    /// Text size in logical pixels, or 0 for what is no plain text or input.
     pub font_size: f32,
+    pub weight: Weight,
     /// What an input holds.
     pub value: String,
     pub placeholder: String,
-    /// The scrolling area or layer it is in.
+    /// Whether a checkbox or a switch is on, or a tab is chosen.
+    pub on: Option<bool>,
+    /// The panel of a chosen tab, or the tab of a panel.
+    pub pair: Option<NodeId>,
+    /// The scrolling area, layer, tab list or panel it is in.
     pub container: Option<NodeId>,
     /// Whether a modal layer keeps the pointer and the keyboard away from it.
     pub inert: bool,
     /// For [`Role::Scroll`] only.
     pub scroll: ScrollState,
+}
+
+/// A key that does something to the view that has the keyboard, for [`Ui::press_key`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Enter,
+    Space,
+    Left,
+    Right,
+    Home,
+    End,
 }
 
 /// The mouse cursor for what is under the pointer.
@@ -66,8 +92,26 @@ pub struct Editing {
 }
 
 impl Semantics {
-    fn new(id: NodeId, role: Role, label: String, rect: Rect, font_size: f32) -> Self {
-        Self { id, role, label, rect, font_size, value: String::new(), placeholder: String::new(), container: None, inert: false, scroll: ScrollState::default() }
+    fn new(id: NodeId, role: Role, label: String, rect: Rect) -> Self {
+        Self {
+            id,
+            role,
+            label,
+            rect,
+            font_size: 0.0,
+            weight: Weight::Regular,
+            value: String::new(),
+            placeholder: String::new(),
+            on: None,
+            pair: None,
+            container: None,
+            inert: false,
+            scroll: ScrollState::default(),
+        }
+    }
+
+    fn in_style(self, style: Style) -> Self {
+        Self { font_size: style.size, weight: style.weight, ..self }
     }
 }
 
@@ -86,7 +130,7 @@ struct Node {
 
 impl Node {
     fn wraps(&self) -> bool {
-        matches!(self.content, Content::Component { .. } | Content::Themed(_))
+        matches!(self.content, Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_))
     }
 
     fn place_at(&mut self, mut spot: Spot, resized: bool, floats: bool) -> Spot {
@@ -103,13 +147,31 @@ impl Node {
         [self.rect.x, self.rect.y] = spot.at;
         self.animation.size.to([self.rect.w, self.rect.h], moves);
         self.animation.opacity.to([self.look.opacity], spot.animate);
-        if let Content::Flex(flex) = &self.content {
-            self.animation.fill_with(flex.background.color(&spot.theme), spot.animate);
-        }
-        if let Content::Themed(theme) = &self.content {
-            spot.theme = theme.clone();
+        match &self.content {
+            Content::Text { view, .. } => self.animation.fill.to(view.color.color(&spot.theme), spot.animate),
+            Content::Flex(flex) => {
+                self.animation.fill.to(flex.background.color(&spot.theme), spot.animate);
+                self.animation.outline.to(flex.border.map_or(Color::TRANSPARENT, |b| b.color(&spot.theme)), spot.animate);
+            }
+            Content::Toggle { on, .. } => self.animation.on.to([f32::from(u8::from(*on))], true),
+            Content::TabList { view, row } => {
+                if let Some(marker) = row.marker_on(view.chosen) {
+                    self.animation.marker.to(marker, true);
+                }
+            }
+            Content::Themed(theme) => spot.theme = theme.clone(),
+            _ => {}
         }
         spot
+    }
+
+    /// Puts the part of a control that is dragged where the pointer has it. Reports whether that still changes.
+    fn hold(&mut self, at: f32, dt: f32) -> bool {
+        match &self.content {
+            Content::Toggle { .. } => self.animation.on.hold([at], dt, REST_UNIT),
+            Content::TabList { row, .. } => self.animation.marker.hold(row.marker_around(at), dt, REST_PIXELS),
+            _ => false,
+        }
     }
 
     fn within(&self, around: &Around) -> Around {
@@ -122,14 +184,47 @@ impl Node {
 }
 
 enum Content {
-    Text { view: view::Text, lines: Vec<String> },
+    Text {
+        view: view::Text,
+        lines: Vec<String>,
+    },
     Flex(Flex),
-    Input { view: view::Input, editor: Editor, scroll: f32, native: bool },
+    /// `on` is what it shows, and `view.on` what the app gave last.
+    Toggle {
+        view: view::Toggle,
+        on: bool,
+        lines: Vec<String>,
+    },
+    TabList {
+        view: view::TabList,
+        row: TabRow,
+    },
+    Tab,
+    TabPanel(String),
+    Input {
+        view: view::Input,
+        editor: Editor,
+        scroll: f32,
+        native: bool,
+    },
     Themed(Rc<Theme>),
-    Scroll { view: view::Scroll, scroller: Scroller },
-    List { view: view::List, scroller: Scroller, rows: Range<usize>, count: usize, changed: bool },
+    Scroll {
+        view: view::Scroll,
+        scroller: Scroller,
+    },
+    List {
+        view: view::List,
+        scroller: Scroller,
+        rows: Range<usize>,
+        count: usize,
+        changed: bool,
+    },
     Layer(view::Layer),
-    Component { kind: std::any::TypeId, render: Render, cells: Vec<Cell> },
+    Component {
+        kind: std::any::TypeId,
+        render: Render,
+        cells: Vec<Cell>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -169,12 +264,12 @@ struct Share {
     takes_all: bool,
 }
 
-const LINE_HEIGHT: f32 = 1.5;
-const BASELINE: f32 = 0.36;
 const INPUT_WIDTH: f32 = 280.0;
-const INPUT_FONT: f32 = 16.0;
-const INPUT_HEIGHT: f32 = 44.0;
-const INPUT_PADDING: f32 = 14.0;
+const INPUT_FONT: Style = Style { size: FONT_SIZE, weight: Weight::Regular };
+const INPUT_HEIGHT: f32 = 40.0;
+const INPUT_PADDING: f32 = 12.0;
+/// How much of its size a button loses while it is pressed.
+const PRESSED_IN: f32 = 0.03;
 const CARET_WIDTH: f32 = 2.0;
 const BLINK: f64 = 0.53;
 const SPARE_ROWS: usize = 2;
@@ -207,6 +302,8 @@ pub struct Ui {
     pointer: Option<(f32, f32)>,
     /// The scrollbar being dragged, and where in its thumb the pointer holds it.
     dragged: Option<(NodeId, f32)>,
+    /// The control whose movable part is pressed or dragged.
+    grip: Option<(NodeId, Grip)>,
     /// From the lowest to the highest, as of the last layout.
     layers: Vec<NodeId>,
     drawn_layers: Vec<(NodeId, Option<Around>)>,
@@ -252,6 +349,7 @@ impl Ui {
             animating: false,
             pointer: None,
             dragged: None,
+            grip: None,
             layers: Vec::new(),
             drawn_layers: Vec::new(),
             modals: Vec::new(),
@@ -308,7 +406,7 @@ impl Ui {
         self.drawn_layers.clear();
         self.place(root, Spot::default());
         self.follow_modals();
-        if let (Some((x, y)), None) = (self.pointer, self.dragged) {
+        if let (Some((x, y)), None, false) = (self.pointer, self.dragged, self.is_dragging()) {
             self.hovered = self.target_at(x, y);
         }
         self.animate(dt);
@@ -318,7 +416,7 @@ impl Ui {
         for _attempt in 0..2 {
             let epoch = self.text.atlas_epoch;
             self.scene.clear();
-            self.paint(root, &Around { theme: Rc::default(), opacity: 1.0, shift: [0.0; 2], slide: [0.0; 2] });
+            self.paint(root, &Around { theme: Rc::default(), ground: theme.background, opacity: 1.0, shift: [0.0; 2], slide: [0.0; 2] });
             for i in 0..self.drawn_layers.len() {
                 self.paint_layer(i);
             }
@@ -414,6 +512,13 @@ impl Ui {
                 let editor = Editor::new(&view.value);
                 (Content::Input { view, editor, scroll: 0.0, native: false }, Vec::new(), false)
             }
+            Kind::Toggle(view) => (Content::Toggle { on: view.on, view, lines: Vec::new() }, Vec::new(), false),
+            Kind::TabList(view) => {
+                let tabs = view.children();
+                (Content::TabList { view, row: TabRow::default() }, tabs, false)
+            }
+            Kind::Tab => (Content::Tab, Vec::new(), false),
+            Kind::TabPanel(name, child) => (Content::TabPanel(name), vec![*child], false),
             Kind::Themed(theme, child) => (Content::Themed(theme), vec![*child], false),
             Kind::Scroll(mut view) => {
                 let child = view.child.take().into_iter().map(|c| *c).collect();
@@ -469,6 +574,7 @@ impl Ui {
         }
         self.layers.retain(|l| *l != id);
         self.dragged = self.dragged.filter(|(d, _)| *d != id);
+        self.grip = self.grip.filter(|(g, _)| *g != id);
     }
 
     fn stands_for(&self, id: NodeId) -> Vec<NodeId> {
@@ -476,7 +582,7 @@ impl Ui {
     }
 
     fn remove(&mut self, id: NodeId) {
-        let going: Vec<_> = self.stands_for(id).into_iter().filter(|n| self.nodes[n].look.appear.is_some()).collect();
+        let going: Vec<_> = self.stands_for(id).into_iter().filter(|n| self.nodes[n].look.appear.is_some_and(|m| m.leaves)).collect();
         let Some(parent) = self.nodes[&id].parent.filter(|_| !going.is_empty()) else { return self.unmount(id) };
         for view in going {
             self.nodes.get_mut(&view).expect("mounted").animation.leave();
@@ -524,6 +630,8 @@ impl Ui {
             && match (&node.content, &element.kind) {
                 (Content::Text { .. }, Kind::Text(_)) | (Content::Input { .. }, Kind::Input(_)) | (Content::Themed(_), Kind::Themed(..)) => true,
                 (Content::Scroll { .. }, Kind::Scroll(_)) | (Content::List { .. }, Kind::List(_)) => true,
+                (Content::TabList { .. }, Kind::TabList(_)) | (Content::Tab, Kind::Tab) | (Content::TabPanel(_), Kind::TabPanel(..)) => true,
+                (Content::Toggle { view: old, .. }, Kind::Toggle(new)) => old.kind == new.kind,
                 (Content::Layer(old), Kind::Layer(new)) => old.modal == new.modal,
                 (Content::Flex(old), Kind::Flex(new)) => old.press.is_some() == new.press.is_some(),
                 (Content::Component { kind: old, .. }, Kind::Component(new, _)) => old == new,
@@ -579,6 +687,26 @@ impl Ui {
                 }
                 *view = new;
             }
+            (Content::Toggle { view, on, .. }, Kind::Toggle(new)) => {
+                if new.on_change.is_some() || new.on != view.on {
+                    *on = new.on;
+                }
+                *view = new;
+            }
+            (Content::TabList { view, .. }, Kind::TabList(new)) => {
+                self.focus_moved |= self.focused == Some(id) && new.chosen != view.chosen;
+                if new.names.len() != view.names.len() && self.grip.take_if(|(held, _)| *held == id).is_some() {
+                    node.animation.marker.let_go();
+                }
+                let tabs = new.children();
+                *view = new;
+                self.reconcile(id, 0, tabs);
+            }
+            (Content::Tab, Kind::Tab) => {}
+            (Content::TabPanel(name), Kind::TabPanel(new, child)) => {
+                *name = new;
+                self.reconcile(id, 0, vec![*child]);
+            }
             (Content::Themed(theme), Kind::Themed(new, child)) => {
                 *theme = new;
                 self.reconcile(id, 0, vec![*child]);
@@ -624,6 +752,7 @@ impl Ui {
             Content::Text { view, .. } => grown(view.grow, f32::INFINITY),
             Content::Input { view: view::Input { width: Some(_), .. }, .. } | Content::Flex(Flex { width: Some(_), .. }) if along == Axis::Row => Claim::Fixed,
             Content::Input { view, .. } => grown(view.grow, f32::INFINITY),
+            Content::Toggle { .. } => Claim::Shrinks,
             Content::Flex(flex) => {
                 let share = if flex.grow > 0.0 { flex.grow } else { f32::from(u8::from(flex.fill)) };
                 let most = if along == Axis::Row { flex.max_width } else { f32::INFINITY };
@@ -632,8 +761,8 @@ impl Ui {
             }
             Content::Scroll { view, .. } => scrolls(view.height),
             Content::List { view, .. } => scrolls(view.height),
-            Content::Component { .. } | Content::Themed(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
-            Content::Layer(_) => Claim::Fixed,
+            Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
+            Content::Layer(_) | Content::TabList { .. } | Content::Tab => Claim::Fixed,
         }
     }
 
@@ -768,10 +897,25 @@ impl Ui {
         let node = self.nodes.get_mut(&id).expect("mounted");
         let size = match &mut node.content {
             Content::Text { view, lines } => {
-                *lines = self.text.wrap(&view.content, view.size, max_w);
-                let width = lines.iter().map(|l| self.text.run(l, view.size).width).fold(0.0, f32::max);
-                room.fit([width, lines.len() as f32 * view.size * LINE_HEIGHT])
+                let size;
+                (*lines, size) = self.text.block(&view.content, view.style(), max_w);
+                room.fit(size)
             }
+            Content::Toggle { view, lines, .. } => {
+                let size;
+                (*lines, size) = self.text.block(&view.label, LABEL, view.kind.room_for_label(max_w));
+                room.fit(view.kind.size_around(size))
+            }
+            Content::TabList { view, row } => {
+                *row = TabRow::new(view.names.iter().map(|name| self.text.run(name, LABEL).width));
+                let size = row.size();
+                let tabs: Vec<_> = node.children.iter().enumerate().map(|(i, tab)| (*tab, row.tab_size(i))).collect();
+                for (tab, size) in tabs {
+                    self.measure(tab, Room { most: size, exact: [true; 2], ..room });
+                }
+                size
+            }
+            Content::Tab => room.most,
             Content::Input { view, editor, scroll, native } => {
                 if view.on_change.is_some() && editor.composing.is_none() && editor.text != view.value {
                     editor.replace_text(&view.value);
@@ -785,7 +929,7 @@ impl Ui {
                 }
                 size
             }
-            Content::Component { .. } | Content::Themed(_) => {
+            Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => {
                 node.children.clone().into_iter().map(|c| self.measure(c, room)).fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
             }
             Content::Scroll { view, .. } => {
@@ -833,6 +977,13 @@ impl Ui {
                 let (first, step) = (rows.start, f64::from(view.row_height));
                 for (i, child) in children.into_iter().enumerate() {
                     self.place(child, inside.to(0.0, (first + i) as f64 * step));
+                }
+                return;
+            }
+            Content::TabList { row, .. } => {
+                let places: Vec<_> = (0..children.len()).map(|i| row.tab_place(i)).collect();
+                for (child, [x, y]) in children.into_iter().zip(places) {
+                    self.place(child, inside.to(x, f64::from(y)));
                 }
                 return;
             }
@@ -940,7 +1091,7 @@ impl Ui {
 
     /// Where kui moved the keyboard by itself since the last call, for a platform with its own focus.
     pub fn take_focus_move(&mut self) -> Option<Option<NodeId>> {
-        mem::take(&mut self.focus_moved).then_some(self.focused)
+        mem::take(&mut self.focus_moved).then(|| self.focused())
     }
 
     fn scroll_on(&mut self, dt: f32) -> bool {
@@ -952,13 +1103,15 @@ impl Ui {
     }
 
     fn animate(&mut self, dt: f32) {
+        let held = self.grip.and_then(|(id, grip)| Some((id, grip.at?)));
         for (id, node) in &mut self.nodes {
+            let held = held.filter(|(h, _)| h == id).map(|(_, at)| at);
             node.animation.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
-            let pressed = match node.content {
-                Content::Input { .. } => self.focused == Some(*id),
-                _ => self.pressed == Some(*id) && self.hovered == Some(*id),
-            };
-            node.animation.press.target = f32::from(u8::from(pressed));
+            node.animation.press.target = f32::from(u8::from(held.is_some() || self.pressed == Some(*id) && self.hovered == Some(*id)));
+            self.animating |= held.is_some_and(|at| node.hold(at, dt));
+            if let Content::Input { .. } = node.content {
+                node.animation.on.to([f32::from(u8::from(self.focused == Some(*id)))], true);
+            }
             self.animating |= node.animation.step(dt);
         }
         self.drop_faded();
@@ -981,7 +1134,7 @@ impl Ui {
             self.drawn_layers.iter_mut().filter(|(l, _)| *l == id).for_each(|(_, a)| *a = Some(around.clone()));
             return;
         }
-        let inner = node.within(around);
+        let mut inner = node.within(around);
         if inner.opacity <= 0.0 {
             return;
         }
@@ -989,44 +1142,59 @@ impl Ui {
         let theme = &inner.theme;
         let rect = node.animation.drawn_rect(node.rect, inner.shift);
         let (hover, press) = (node.animation.hover.value, node.animation.press.value);
-        let mut clip = None;
+        let ringed = self.focused == Some(id) && self.focus_ring;
+        let (mut clip, mut ground) = (None, inner.ground);
+        let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         match &node.content {
-            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) => {}
-            Content::Scroll { .. } | Content::List { .. } => clip = Some(self.scene.narrow(snap(rect, self.scale))),
+            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab | Content::TabPanel(_) => {}
+            Content::Scroll { .. } | Content::List { .. } => clip = Some(brush.scene.narrow(brush.snap(rect))),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
-                let ink = view.color.color(theme);
+                let ink = node.animation.fill.drawn();
                 for (i, line) in lines.iter().enumerate() {
                     let top = rect.y + step * i as f32;
-                    if !self.scene.shows(top - step, top + 2.0 * step) {
+                    if !brush.scene.shows(top - step, top + 2.0 * step) {
                         continue;
                     }
-                    paint_line(&mut self.text, &mut self.scene, self.scale, line, view.size, ink, rect.x, rect.y + step * (i as f32 + 0.5));
+                    brush.line(line, view.style(), ink, rect.x, rect.y + step * (i as f32 + 0.5));
                 }
+            }
+            Content::Toggle { view, lines, .. } => {
+                let feel = Feel { on: node.animation.on.drawn()[0], hover, press, ringed };
+                paint_toggle(&mut brush, view, lines, rect, feel, theme, ground);
+            }
+            Content::TabList { view, row } => {
+                paint_tabs(&mut brush, view, row, rect, node.animation.marker.drawn(), ringed, theme);
             }
             Content::Input { .. } => self.paint_input(id, rect, theme),
             Content::Flex(flex) => {
-                let (radius, mut fill) = (flex.radius.size(theme), node.animation.drawn_fill());
-                let mut body = snap(rect, self.scale);
-                if flex.press.is_some() {
-                    if self.focused == Some(id) && self.focus_ring {
-                        self.scene.rect(body.inset(-3.0, -3.0), radius + 3.0, theme.accent.alpha(0.45));
+                let (radius, mut fill, outline) = (flex.radius.size(theme), node.animation.fill.drawn(), node.animation.outline.drawn());
+                let mut body = brush.snap(rect);
+                if let Some(Press { hovered: (tint, most), .. }) = &flex.press {
+                    if ringed {
+                        brush.scene.ring(body, radius, theme.accent, ground);
                     }
-                    body = body.inset(press * 2.0, press * 1.2);
-                    self.scene.shadow(Rect { y: body.y + 2.0 + hover * 2.0, ..body }, radius, 5.0 + hover * 6.0, theme.shadow.alpha(0.14 + hover * 0.08));
-                    fill = fill.mix(theme.text.alpha(fill.0[3]), hover * 0.06 + press * 0.06);
+                    let shrink = PRESSED_IN * press / 2.0;
+                    body = body.inset(body.w * shrink, body.h * shrink);
+                    fill = fill.mix(tint.color(theme).alpha(fill.0[3]), hover * most);
                 }
-                if let Some(border) = flex.border {
-                    self.scene.rect(body, radius, border.color(theme));
-                    self.scene.rect(body.inset(1.0, 1.0), (radius - 1.0).max(0.0), fill);
+                if flex.raised {
+                    brush.scene.shadow(Rect { y: body.y + 16.0, ..body }.inset(22.0, 22.0), (radius - 22.0).max(0.0), 40.0, theme.shadow.alpha(0.2));
+                    brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, radius, 2.0, theme.shadow.alpha(0.03));
+                }
+                let outlined = outline.0[3] > 0.0;
+                if outlined {
+                    brush.scene.outlined(body, radius, 1.0, outline.over(fill), fill);
                 } else if fill.0[3] > 0.0 {
-                    self.scene.rect(body, radius, fill);
+                    brush.scene.rect(body, radius, fill);
                 }
-                if node.animation.size.is_moving() && (flex.border.is_some() || fill.0[3] > 0.0) {
-                    clip = Some(self.scene.narrow(snap(rect, self.scale)));
+                ground = fill.over(ground);
+                if node.animation.size.is_moving() && (outlined || fill.0[3] > 0.0) {
+                    clip = Some(brush.scene.narrow(brush.snap(rect)));
                 }
             }
         }
+        inner.ground = ground;
         self.paint_inside(id, &inner);
         let Some(clip) = clip else { return };
         self.scene.opacity = inner.opacity;
@@ -1199,36 +1367,36 @@ impl Ui {
     fn paint_input(&mut self, id: NodeId, rect: Rect, theme: &Theme) {
         let node = &self.nodes[&id];
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
-        let (body, focus, radius) = (snap(rect, self.scale), node.animation.press.value, theme.control_radius);
-        if focus > 0.0 {
-            let ring = 3.0 * focus;
-            self.scene.rect(body.inset(-ring, -ring), radius + ring, theme.accent.alpha(0.28 * focus.min(1.0)));
+        let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
+        let (body, focus, radius) = (brush.snap(rect), node.animation.on.drawn()[0], theme.control_radius);
+        let band = theme.focus_band * focus;
+        if band > 0.0 {
+            brush.scene.rect(body.inset(-band, -band), radius + band, theme.accent.alpha(0.14));
         }
-        let edge = theme.border.mix(theme.muted, node.animation.hover.value * 0.4).mix(theme.accent, focus.clamp(0.0, 1.0));
-        self.scene.rect(body, radius, edge);
-        self.scene.rect(body.inset(1.0, 1.0), radius - 1.0, theme.surface);
+        let outline = theme.input_outline.mix(theme.input_outline_hovered, node.animation.hover.value).mix(theme.accent, focus);
+        brush.scene.outlined(body, radius, 1.0 + 0.5 * focus, outline, theme.surface);
 
         let area = body.inset(INPUT_PADDING, 0.0);
         let (x, middle) = (area.x - scroll, body.y + body.h / 2.0);
-        let clip = self.scene.narrow(Rect { w: area.w + CARET_WIDTH, ..area });
-        let run = self.text.run(&editor.text, INPUT_FONT);
+        let clip = brush.scene.narrow(Rect { w: area.w + CARET_WIDTH, ..area });
+        let run = brush.text.run(&editor.text, INPUT_FONT);
         let span = |r: &Range<usize>| (x + run.x_at(r.start), run.x_at(r.end) - run.x_at(r.start));
         let selection = editor.selection();
         let focused = self.focused == Some(id);
         if focused && !selection.is_empty() {
             let (x, w) = span(&selection);
-            self.scene.rect(Rect { x, y: middle - 12.0, w, h: 24.0 }, 0.0, theme.accent.alpha(0.3));
+            brush.scene.rect(Rect { x, y: middle - 10.5, w, h: 21.0 }, 0.0, theme.accent.alpha(0.3));
         }
         let (shown, ink) = if editor.text.is_empty() { (&view.placeholder, theme.muted) } else { (&editor.text, theme.text) };
-        paint_line(&mut self.text, &mut self.scene, self.scale, shown, INPUT_FONT, ink, x, middle);
+        brush.line(shown, INPUT_FONT, ink, x, middle);
         if let Some(composing) = &editor.composing {
             let (x, w) = span(composing);
-            self.scene.rect(Rect { x, y: middle + 11.0, w, h: 1.5 }, 0.0, theme.text);
+            brush.scene.rect(Rect { x, y: middle + 9.5, w, h: 1.5 }, 0.0, theme.text);
         }
         if focused && self.caret_shown && selection.is_empty() {
-            self.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 11.0, w: CARET_WIDTH, h: 22.0 }, 0.0, theme.accent);
+            brush.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 9.0, w: CARET_WIDTH, h: 18.0 }, 0.0, theme.accent);
         }
-        self.scene.clip = clip;
+        brush.scene.clip = clip;
     }
 
     /// The layer that takes the pointer at a point, or the root. `None` where a modal layer blocks it.
@@ -1273,12 +1441,95 @@ impl Ui {
             self.stale = true;
             return;
         }
+        if let Some((_, grip)) = &mut self.grip {
+            grip.move_to(x);
+            if grip.at.is_some() {
+                self.pressed = None;
+                self.stale = true;
+                return;
+            }
+        }
         let hovered = self.target_at(x, y);
         self.stale |= hovered != self.hovered;
         self.hovered = hovered;
     }
 
+    /// Whether the pointer moves a part of a control, so that letting go is not a click.
+    pub fn is_dragging(&self) -> bool {
+        self.grip.is_some_and(|(_, grip)| grip.at.is_some())
+    }
+
+    fn take_grip(&self, id: NodeId, x: f32, y: f32) -> Option<(NodeId, Grip)> {
+        let node = &self.nodes[&id];
+        match &node.content {
+            Content::Toggle { view, .. } => Some((id, view.kind.grip(node.rect, x, y, node.animation.on.drawn()[0])?)),
+            Content::Tab => {
+                let list = self.tab_list(id)?;
+                let node = &self.nodes[&list];
+                let Content::TabList { row, .. } = &node.content else { return None };
+                let grip = || row.grip(node.animation.marker.drawn(), x);
+                Some((list, (self.chosen_tab(list) == Some(id)).then(grip)??))
+            }
+            _ => None,
+        }
+    }
+
+    fn end_drag(&mut self) {
+        let Some((id, Grip { at: Some(at), .. })) = self.grip.take() else { return };
+        self.stale = true;
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        node.hold(at, 0.0);
+        match &node.content {
+            Content::Toggle { on, .. } => {
+                let [speed] = node.animation.on.let_go();
+                let to = knob_lands_on(at, speed);
+                if to != *on {
+                    self.turn(id, to);
+                }
+            }
+            Content::TabList { row, .. } => {
+                let to = row.lands_on(at, node.animation.marker.let_go());
+                self.choose(id, to);
+            }
+            _ => {}
+        }
+    }
+
+    fn tab_list(&self, tab: NodeId) -> Option<NodeId> {
+        let node = &self.nodes[&tab];
+        node.parent.filter(|_| matches!(node.content, Content::Tab))
+    }
+
+    fn chosen_tab(&self, list: NodeId) -> Option<NodeId> {
+        let node = self.nodes.get(&list)?;
+        let Content::TabList { view, .. } = &node.content else { return None };
+        node.children.get(view.chosen).copied()
+    }
+
+    fn choose(&mut self, list: NodeId, to: usize) {
+        let Some(Node { content: Content::TabList { view, .. }, .. }) = self.nodes.get(&list) else { return };
+        if to != view.chosen {
+            view.on_choose.clone()(to);
+            self.stale = true;
+        }
+    }
+
+    /// The tab a key goes to from the chosen one, around the ends.
+    fn tab_for(&self, list: NodeId, key: Key) -> Option<usize> {
+        let Content::TabList { view, .. } = &self.nodes[&list].content else { return None };
+        let count = view.names.len();
+        match key {
+            _ if count == 0 => None,
+            Key::Left => Some((view.chosen + count - 1) % count),
+            Key::Right => Some((view.chosen + 1) % count),
+            Key::Home => Some(0),
+            Key::End => Some(count - 1),
+            Key::Enter | Key::Space => Some(view.chosen),
+        }
+    }
+
     pub fn pointer_left(&mut self) {
+        self.end_drag();
         self.stale |= self.hovered.is_some() || self.pressed.is_some() || self.dragged.is_some();
         (self.pointer, self.dragged) = (None, None);
         (self.hovered, self.pressed) = (None, None);
@@ -1286,14 +1537,16 @@ impl Ui {
 
     pub fn pointer_pressed(&mut self, x: f32, y: f32) {
         self.pointer_moved(x, y);
-        self.pressed = self.hovered.filter(|id| is_button(&self.nodes[id]));
+        self.pressed = self.hovered.filter(|id| !self.is_input(*id));
+        self.grip = self.pressed.and_then(|id| self.take_grip(id, x, y));
         self.stale |= self.pressed.is_some();
     }
 
-    /// Returns the button that was clicked. The platform decides whether to [`activate`](Self::activate) it.
+    /// Returns what was clicked. The platform decides whether to [`activate`](Self::activate) it.
     pub fn pointer_released(&mut self, x: f32, y: f32) -> Option<NodeId> {
         self.stale |= self.dragged.take().is_some();
         self.pointer_moved(x, y);
+        self.end_drag();
         let pressed = self.pressed.take()?;
         self.stale = true;
         (self.hovered == Some(pressed)).then_some(pressed)
@@ -1308,21 +1561,63 @@ impl Ui {
         }
     }
 
-    /// Runs a button's click action.
+    /// Does what a click on a view does: runs the action of a button, changes a checkbox or a switch, or chooses a tab.
     pub fn activate(&mut self, id: NodeId) {
-        let Some(Node { content: Content::Flex(Flex { press: Some(press), .. }), .. }) = self.live(id) else { return };
-        if let Some(action) = press.on_click.clone() {
-            action();
+        match self.live(id).map(|n| &n.content) {
+            Some(Content::Flex(Flex { press: Some(press), .. })) => {
+                if let Some(action) = press.on_click.clone() {
+                    action();
+                }
+            }
+            Some(Content::Toggle { on, .. }) => self.turn(id, !on),
+            Some(Content::Tab) => {
+                let Some(list) = self.tab_list(id) else { return };
+                if let Some(i) = self.nodes[&list].children.iter().position(|t| *t == id) {
+                    self.choose(list, i);
+                }
+            }
+            _ => {}
         }
     }
 
-    pub fn focused(&self) -> Option<NodeId> {
-        self.focused
+    fn turn(&mut self, id: NodeId, to: bool) {
+        let Some(Node { content: Content::Toggle { view, on, .. }, .. }) = self.nodes.get_mut(&id) else { return };
+        self.stale = true;
+        match view.on_change.clone() {
+            Some(report) => report(to),
+            None => *on = to,
+        }
     }
 
-    /// Moves the keyboard to a button or an input, or to nothing. `ring` marks a button that was reached from the keyboard.
-    pub fn set_focus(&mut self, id: Option<NodeId>, ring: bool) {
-        let id = id.filter(|id| self.live(*id).is_some_and(is_focusable));
+    /// Gives a key to what has the keyboard. Returns `false` when it has no use for it.
+    pub fn press_key(&mut self, key: Key) -> bool {
+        let Some(id) = self.focused.filter(|id| !self.is_input(*id)) else { return false };
+        match (&self.nodes[&id].content, key) {
+            (Content::TabList { .. }, _) => {
+                let to = self.tab_for(id, key);
+                to.inspect(|i| self.choose(id, *i)).is_some()
+            }
+            (Content::Toggle { view, .. }, Key::Enter) if view.kind == ToggleKind::Checkbox => false,
+            (_, Key::Enter | Key::Space) => {
+                self.activate(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What has the keyboard. In a tab set, that is the chosen tab.
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused.map(|id| self.chosen_tab(id).unwrap_or(id))
+    }
+
+    /// Moves the keyboard to a view that takes it, or to nothing. `ring` marks one that was reached from the keyboard.
+    ///
+    /// A tab that is not chosen gives it to the one that is, and [`take_focus_move`](Self::take_focus_move) tells so.
+    pub fn set_focus(&mut self, asked: Option<NodeId>, ring: bool) {
+        let takes = |node: &Node| is_focusable(node) || matches!(node.content, Content::TabList { .. });
+        let id = asked.filter(|id| self.live(*id).is_some_and(takes)).map(|id| self.tab_list(id).unwrap_or(id));
+        self.focus_moved |= id.and_then(|id| self.chosen_tab(id)).is_some_and(|tab| asked != Some(tab));
         if id != self.focused {
             self.finish_composing();
         }
@@ -1447,10 +1742,10 @@ impl Ui {
         });
     }
 
-    /// Moves focus to the next button or input in reading order, or the previous one, wrapping at the end.
+    /// Moves focus to the next view that takes the keyboard, in reading order, or the previous one, wrapping at the end.
     pub fn move_focus(&mut self, backwards: bool) {
         let stops = self.stops();
-        let at = stops.iter().position(|id| Some(*id) == self.focused);
+        let at = stops.iter().position(|id| Some(*id) == self.focused());
         let next = match (at, backwards) {
             (Some(i), false) => i + 1,
             (Some(i), true) => i + stops.len() - 1,
@@ -1466,7 +1761,12 @@ impl Ui {
     }
 
     fn stops(&self) -> Vec<NodeId> {
-        self.semantics().into_iter().filter(|s| !s.inert && matches!(s.role, Role::Button | Role::Input)).map(|s| s.id).collect()
+        let stops = |s: &Semantics| match s.role {
+            Role::Button | Role::Input | Role::Checkbox | Role::Switch => true,
+            Role::Tab => s.on == Some(true),
+            _ => false,
+        };
+        self.semantics().into_iter().filter(|s| !s.inert && stops(s)).map(|s| s.id).collect()
     }
 
     /// Lists what is on screen for assistive technology, as of the last frame.
@@ -1480,7 +1780,7 @@ impl Ui {
             if layer.modal {
                 out.iter_mut().for_each(|s: &mut Semantics| s.inert = true);
             }
-            out.push(Semantics::new(*id, role, layer.label.clone(), rect, 0.0));
+            out.push(Semantics::new(*id, role, layer.label.clone(), rect));
             node.children.iter().for_each(|c| self.describe(*c, Some(*id), &mut out));
         }
         out
@@ -1489,20 +1789,44 @@ impl Ui {
     fn describe(&self, id: NodeId, mut container: Option<NodeId>, out: &mut Vec<Semantics>) {
         let node = &self.nodes[&id];
         if is_button(node) {
-            out.push(Semantics { container, ..Semantics::new(id, Role::Button, self.label(id), node.rect, 0.0) });
+            out.push(Semantics { container, ..Semantics::new(id, Role::Button, self.label(id), node.rect) });
             return;
         }
         match &node.content {
-            Content::Text { view, .. } => out.push(Semantics { container, ..Semantics::new(id, Role::Text, view.content.clone(), node.rect, view.size) }),
+            Content::Text { view, .. } => out.push(Semantics { container, ..Semantics::new(id, Role::Text, view.content.clone(), node.rect).in_style(view.style()) }),
+            Content::Toggle { view, on, .. } => {
+                let role = match view.kind {
+                    ToggleKind::Checkbox => Role::Checkbox,
+                    ToggleKind::Switch => Role::Switch,
+                };
+                out.push(Semantics { container, on: Some(*on), ..Semantics::new(id, role, view.label.clone(), node.rect) });
+            }
+            Content::TabList { view, .. } => {
+                out.push(Semantics { container, ..Semantics::new(id, Role::TabList, view.label.clone(), node.rect) });
+                for (i, (tab, name)) in node.children.iter().zip(&view.names).enumerate() {
+                    let item = Semantics::new(*tab, Role::Tab, name.clone(), self.nodes[tab].rect);
+                    out.push(Semantics { container: Some(id), on: Some(i == view.chosen), ..item });
+                }
+                return;
+            }
+            Content::TabPanel(name) => {
+                let tab = out.iter_mut().rfind(|s| s.role == Role::Tab && s.on == Some(true));
+                let pair = tab.map(|tab| {
+                    tab.pair = Some(id);
+                    tab.id
+                });
+                out.push(Semantics { container, pair, ..Semantics::new(id, Role::TabPanel, name.clone(), node.rect) });
+                container = Some(id);
+            }
             Content::Input { view, editor, .. } => out.push(Semantics {
                 value: editor.text.clone(),
                 placeholder: view.placeholder.clone(),
                 container,
-                ..Semantics::new(id, Role::Input, view.label.clone(), node.rect, INPUT_FONT)
+                ..Semantics::new(id, Role::Input, view.label.clone(), node.rect).in_style(INPUT_FONT)
             }),
             Content::Scroll { scroller, .. } | Content::List { scroller, .. } => {
                 let scroll = ScrollState { offset: scroller.snapped(self.scale), ..scroller.state };
-                out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect, 0.0) });
+                out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect) });
                 container = Some(id);
             }
             Content::Layer(_) => return,
@@ -1541,30 +1865,5 @@ fn is_button(node: &Node) -> bool {
 }
 
 fn is_focusable(node: &Node) -> bool {
-    is_button(node) || matches!(node.content, Content::Input { .. })
-}
-
-fn snap(r: Rect, scale: f32) -> Rect {
-    let s = |v: f32| (v * scale).round() / scale;
-    let (x, y) = (s(r.x), s(r.y));
-    Rect { x, y, w: s(r.x + r.w) - x, h: s(r.y + r.h) - y }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_line(text: &mut Text, scene: &mut Scene, scale: f32, line: &str, size: f32, ink: Color, x: f32, middle: f32) {
-    let run = text.run(line, size);
-    let phases = if scale < 1.5 { f32::from(PHASES) } else { 1.0 };
-    let baseline = ((middle + size * BASELINE) * scale).round();
-    for glyph in &run.glyphs {
-        let steps = ((x + glyph.x) * scale * phases).round();
-        let (pixel, phase) = ((steps / phases).floor(), steps.rem_euclid(phases) as u8);
-        let cell = text.cell(glyph.font, glyph.id, size * scale, phase);
-        if cell.w == 0 {
-            continue;
-        }
-        let (w, h) = (cell.w as f32, cell.h as f32);
-        let rect = Rect { x: (pixel + cell.left) / scale, y: (baseline - cell.top) / scale, w: w / scale, h: h / scale };
-        let uv = [cell.u as f32, cell.v as f32, w, h].map(|v| v / ATLAS_SIZE as f32);
-        scene.glyph(rect, uv, ink);
-    }
+    is_button(node) || matches!(node.content, Content::Input { .. } | Content::Toggle { .. } | Content::Tab)
 }

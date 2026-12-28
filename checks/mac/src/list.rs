@@ -95,7 +95,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
 }
 
 pub fn ui() -> Ui {
-    let font = include_bytes!("../../../assets/fonts/NotoSansKR-hangul.ttf");
+    let font = include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf");
     Ui::new(component(crate::example_list::mail), vec![font.to_vec()])
 }
 

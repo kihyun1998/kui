@@ -17,13 +17,14 @@
 //! ```
 
 pub use kui_core::{
-    Align, Button, Children, Color, Component, Cx, Element, Flex, Input, Layer, List, Motion, Paint, Radius, Scroll, State, Text, Theme, Token, View, button, column, component,
-    input, keyed, layer, list, row, scroll, text, themed,
+    Align, Button, Children, Color, Component, Cx, Element, Flex, Input, Layer, List, Motion, Paint, Radius, Scroll, State, Tabs, Text, Theme, Toggle, Token, View, Weight, button,
+    card, checkbox, column, component, input, keyed, layer, list, row, scroll, switch, tabs, text, themed,
 };
 
 pub mod prelude {
     pub use crate::{
-        Align, App, Color, Cx, Motion, Radius, State, Theme, Token, View, button, column, component, input, keyed, layer, list, row, scroll, text, themed,
+        Align, App, Color, Cx, Motion, Radius, State, Theme, Token, View, Weight, button, card, checkbox, column, component, input, keyed, layer, list, row, scroll, switch, tabs,
+        text, themed,
     };
 }
 

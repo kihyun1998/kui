@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-const all = ['counter', 'form', 'list', 'motion'];
+const all = ['controls', 'counter', 'form', 'list', 'motion'];
 const names = process.argv.slice(2);
 const unknown = names.filter((name) => !all.includes(name));
 if (unknown.length) {

@@ -1,38 +1,14 @@
+mod screen;
+
 use std::{cell::Cell, rc::Rc};
 
 use kui_core::{
-    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Motion, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, button, column, component, input, keyed, layer, list, on_wake, row,
-    scroll, text, themed,
+    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Motion, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, Weight, button, column, component, input, keyed, layer, list,
+    on_wake, row, scroll, text, themed,
 };
+use screen::*;
 
-fn font() -> Vec<Vec<u8>> {
-    vec![include_bytes!("../../../assets/fonts/NotoSansKR-counter.ttf").to_vec()]
-}
-
-fn screen(root: impl View) -> Ui {
-    let mut ui = Ui::new(root, font());
-    ui.resize(400.0, 300.0, 2.0);
-    ui.frame(0.0);
-    ui
-}
-
-fn labels(ui: &Ui) -> Vec<String> {
-    ui.semantics().into_iter().map(|s| s.label).collect()
-}
-
-fn find(ui: &Ui, label: &str) -> Semantics {
-    ui.semantics().into_iter().find(|s| s.label == label).unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(ui)))
-}
-
-fn click(ui: &mut Ui, label: &str) {
-    let r = find(ui, label).rect;
-    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    ui.pointer_pressed(x, y);
-    if let Some(id) = ui.pointer_released(x, y) {
-        ui.activate(id);
-    }
-    ui.frame(0.0);
-}
+const LINE: f32 = 21.0;
 
 fn counter(cx: &mut Cx) -> impl View {
     let count = cx.state(|| 0);
@@ -196,7 +172,30 @@ fn long_text_wraps_inside_the_width() {
     ui.resize(90.0, 300.0, 1.0);
     ui.frame(0.0);
     let r = ui.semantics()[0].rect;
-    assert!(r.w <= 90.0 && r.h > 16.0 * 1.5 * 2.0, "{r:?}");
+    assert!(r.w <= 90.0 && r.h > LINE * 2.0, "{r:?}");
+}
+
+#[test]
+fn a_heavier_weight_draws_thicker_and_wider_text() {
+    let ink = |weight: Weight| {
+        let mut ui = screen(column(text("한글 abc").size(40.0).weight(weight)));
+        let width = ui.semantics()[0].rect.w;
+        let frame = ui.frame(0.0);
+        let sum: u64 = frame.atlas.iter().map(|a| u64::from(*a)).sum();
+        (width, sum)
+    };
+    let [regular, medium, semibold] = [Weight::Regular, Weight::Medium, Weight::Semibold].map(ink);
+    assert!(regular.0 < medium.0 && medium.0 < semibold.0, "{regular:?} {medium:?} {semibold:?}");
+    assert!(regular.1 < medium.1 && medium.1 < semibold.1, "{regular:?} {medium:?} {semibold:?}");
+}
+
+#[test]
+fn weights_of_one_text_are_kept_apart() {
+    let mut ui = screen(column((text("ab").size(40.0), text("ab").size(40.0).weight(Weight::Semibold))));
+    let cells: Vec<_> = ui.frame(0.0).quads.iter().filter(|q| q.params[2] == 1.0).map(|q| q.uv).collect();
+    assert_eq!(cells.len(), 4);
+    assert!(cells[0] != cells[2] && cells[1] != cells[3], "{cells:?}");
+    assert!(ui.semantics()[0].rect.w < ui.semantics()[1].rect.w);
 }
 
 #[test]
@@ -229,6 +228,60 @@ fn name_form(cx: &mut Cx) -> impl View {
         text(format!("hello {}", name.get())),
         text(format!("sent {}", sent.get())),
     ))
+}
+
+type Shape = ([f32; 4], f32, [f32; 4]);
+
+fn shapes(ui: &mut Ui, now: f64) -> Vec<Shape> {
+    ui.frame(now).quads.iter().filter(|q| q.params[2] == 0.0).map(|q| (q.rect, q.params[0], q.color)).collect()
+}
+
+fn settle(ui: &mut Ui, now: &mut f64) {
+    film(ui, now, RED);
+}
+
+#[test]
+fn buttons_are_ink_or_a_well_and_give_way_when_pressed() {
+    let t = Theme::light();
+    let mut ui = screen(row((button("a"), button("b").secondary())).gap(20.0));
+    let (a, b) = (find(&ui, "a").rect, find(&ui, "b").rect);
+    assert_eq!((a.h, b.h), (36.0, 36.0));
+    let at_rest = shapes(&mut ui, 0.0);
+    assert_eq!(at_rest.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(11.0, t.text.0), (11.0, t.well.0)], "no outline and no shadow");
+    ui.pointer_pressed(a.x + 5.0, a.y + 5.0);
+    let mut now = 0.0;
+    settle(&mut ui, &mut now);
+    let (rect, _, color) = shapes(&mut ui, now)[0];
+    near(rect[2], at_rest[0].0[2] * 0.97);
+    near(rect[3], 36.0 * 0.97);
+    assert!(color[0] > t.text.0[0] + 0.1, "it is lighter under the pointer: {color:?}");
+    assert_eq!(find(&ui, "a").rect, a);
+}
+
+#[test]
+fn the_outline_of_an_input_grows_and_a_band_comes_around_it() {
+    for band in [2.0, 0.0, 5.0] {
+        let t = Theme { focus_band: band, ..Theme::light() };
+        let mut ui = screen(themed(t.clone(), column(input("i", "")).padding(20.0)));
+        let r = find(&ui, "i").rect;
+        assert_eq!(r.h, 40.0);
+        let (outline, inside) = (|w: f32| [r.x + w, r.y + w, r.w - 2.0 * w, r.h - 2.0 * w], t.surface.0);
+        assert_eq!(shapes(&mut ui, 0.0), [(outline(0.0), 11.0, t.input_outline.0), (outline(1.0), 10.0, inside)]);
+        let mut now = 0.0;
+        ui.pointer_moved(r.x + 5.0, r.y + 5.0);
+        settle(&mut ui, &mut now);
+        assert_eq!(shapes(&mut ui, now)[0].2, t.input_outline_hovered.0);
+        focus_input(&mut ui);
+        settle(&mut ui, &mut now);
+        let mut expected = vec![(outline(0.0), 11.0, t.accent.0), (outline(1.5), 9.5, inside)];
+        if band > 0.0 {
+            expected.insert(0, (outline(-band), 11.0 + band, t.accent.alpha(0.14).0));
+        }
+        for ((rect, radius, color), wanted) in shapes(&mut ui, now).into_iter().zip(expected) {
+            assert_eq!((rect, radius), (wanted.0, wanted.1));
+            assert!(color.iter().zip(wanted.2).all(|(a, b)| (a - b).abs() < 0.001), "{color:?} is not {wanted:?}");
+        }
+    }
 }
 
 #[test]
@@ -419,10 +472,10 @@ fn an_inner_area_passes_the_wheel_on_at_its_end() {
     let offsets = |ui: &Ui| ui.semantics().iter().filter(|s| s.role == Role::Scroll).map(|s| s.scroll.offset).collect::<Vec<_>>();
     ui.scroll_by(5.0, 50.0, 1000.0, false);
     ui.frame(0.0);
-    assert_eq!(offsets(&ui), [0.0, 140.0]);
+    assert_eq!(offsets(&ui), [0.0, 10.0 * f64::from(LINE) - 100.0]);
     ui.scroll_by(5.0, 50.0, 30.0, false);
     ui.frame(0.0);
-    assert_eq!(offsets(&ui), [30.0, 140.0]);
+    assert_eq!(offsets(&ui), [30.0, 10.0 * f64::from(LINE) - 100.0]);
 }
 
 #[test]
@@ -521,11 +574,6 @@ fn a_layer_takes_no_space_and_is_not_cut_by_scrolling() {
     assert_eq!(gap(true), gap(false));
 }
 
-#[track_caller]
-fn near(x: f32, y: f32) {
-    assert!((x - y).abs() < 0.01, "{x} is not {y}");
-}
-
 #[test]
 fn a_growing_child_pushes_the_next_one_to_the_edge_and_keeps_its_height() {
     let ui = screen(column((row((text("left").grow(1.0), button("b"))), text("under"))));
@@ -557,7 +605,7 @@ fn long_text_wraps_beside_a_button_that_keeps_its_size() {
     for grow in [0.0, 1.0] {
         let ui = screen(row((component(move |_: &mut Cx| column(text(LONG)).grow(grow)), button("테스트"))).gap(10.0));
         let (words, b) = (find(&ui, LONG).rect, find(&ui, "테스트").rect);
-        assert!(words.h > 16.0 * 1.5 * 1.5, "{words:?} is one line");
+        assert!(words.h > LINE * 1.5, "{words:?} is one line");
         assert!(b.x + b.w <= 400.01 && b.x >= words.x + words.w + 9.99, "{b:?} after {words:?}");
         assert_eq!((b.w, b.h), (natural.w, natural.h));
     }
@@ -624,12 +672,12 @@ fn space_is_shared_out_inside_a_scrolling_area() {
     ))));
     let at = |label: &str| find(&ui, label).rect;
     near(at("edge").x + at("edge").w, 400.0);
-    near(at("low").y, at("top").y + 24.0);
-    near(at("a").y, at("three").y + 3.0 * 24.0);
+    near(at("low").y, at("top").y + LINE);
+    near(at("a").y, at("three").y + 3.0 * LINE);
     near(at("a").w, at("회 버튼을").w);
-    near(at("tall").h, 3.0 * 24.0);
+    near(at("tall").h, 3.0 * LINE);
     near(at("beside").x + at("beside").w, 400.0);
-    assert!(at(LONG).h > 24.0);
+    assert!(at(LONG).h > LINE);
 }
 
 #[test]
@@ -662,7 +710,7 @@ fn stretching_does_not_build_the_rows_of_a_list_again() {
     ui.frame(0.0);
     ui.frame(0.0);
     assert_eq!(built.get(), first);
-    near(ui.semantics().iter().filter(|s| s.role == Role::Scroll).nth(1).unwrap().rect.h, 40.0 * 24.0);
+    near(ui.semantics().iter().filter(|s| s.role == Role::Scroll).nth(1).unwrap().rect.h, 40.0 * LINE);
 }
 
 #[test]
@@ -670,7 +718,7 @@ fn a_stretched_label_stays_on_one_line() {
     for i in 0..400 {
         let pad = i as f32 * 0.137;
         let ui = screen(row(column(column(("회 버튼을 테스트", "a")).padding(pad).stretch()).padding(pad / 3.0).stretch()));
-        assert_eq!(find(&ui, "회 버튼을 테스트").rect.h, 24.0, "with {pad} around it");
+        assert_eq!(find(&ui, "회 버튼을 테스트").rect.h, LINE, "with {pad} around it");
     }
 }
 
@@ -690,7 +738,7 @@ fn stretched_scrolling_areas_take_the_whole_size() {
     let areas = |ui: &Ui| ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).map(|s| s.rect).collect::<Vec<_>>();
     let tall = column("tall").padding(60.0);
     let across = areas(&screen(row((list(2, 20.0, |i| text(i.to_string())), scroll(text("s")), tall)).stretch()));
-    assert_eq!(across.iter().map(|r| r.h).collect::<Vec<_>>(), [144.0; 2]);
+    assert_eq!(across.iter().map(|r| r.h).collect::<Vec<_>>(), [120.0 + LINE; 2]);
     let down = areas(&screen(column((scroll(column("s").width(50.0)), column("w").width(300.0))).stretch()));
     assert_eq!(down[0].w, 300.0);
 }
@@ -700,7 +748,7 @@ fn a_stretched_height_counts_text_at_its_final_width() {
     let mut ui = Ui::new(row((column((text(LONG), column("w").width(300.0))).stretch(), button("b"))).stretch(), font());
     ui.resize(200.0, 300.0, 1.0);
     ui.frame(0.0);
-    near(find(&ui, "b").rect.h, find(&ui, LONG).rect.h + 24.0);
+    near(find(&ui, "b").rect.h, find(&ui, LONG).rect.h + LINE);
 }
 
 #[test]
@@ -745,16 +793,16 @@ fn stretching_leaves_scrolling_areas_their_size_and_their_end() {
         ui.scroll_by(5.0, 5.0, 1000.0, false);
         ui.frame(0.0);
         let (long, short) = (areas(&ui)[0].clone(), areas(&ui)[1].clone());
-        near((long.scroll.offset + f64::from(long.rect.h)) as f32, first as f32 * 24.0);
+        near((long.scroll.offset + f64::from(long.rect.h)) as f32, first as f32 * LINE);
         [long.rect.h, short.rect.h]
     };
     for stretched in [false, true] {
-        assert_eq!(heights(20, stretched), [276.0, 24.0]);
-        assert_eq!(heights(8, stretched), [192.0, 24.0]);
+        assert_eq!(heights(20, stretched), [300.0 - LINE, LINE]);
+        assert_eq!(heights(8, stretched), [8.0 * LINE, LINE]);
     }
     let words = "테스트 한글 테스트 한글";
     let ui = screen(column((row((scroll(text(words)), scroll("s"))), text("u"))).stretch());
-    assert_eq!(find(&ui, words).rect.h, 24.0);
+    assert_eq!(find(&ui, words).rect.h, LINE);
 }
 
 #[test]
@@ -763,8 +811,8 @@ fn growing_children_of_a_stretched_column_do_not_overlap_when_scrolled() {
     let ui = screen(scroll(column((row((pair, button("b"))).stretch(), text("under")))));
     let texts: Vec<_> = ui.semantics().into_iter().filter(|s| s.role == Role::Text && s.label != "b").collect();
     let last_b = ui.semantics().into_iter().rfind(|s| s.role == Role::Text && s.label == "b").unwrap().rect;
-    assert_eq!(texts.iter().map(|s| s.rect.y).collect::<Vec<_>>(), [0.0, 108.0, 132.0]);
-    near(last_b.y + last_b.h, 108.0);
+    assert_eq!(texts.iter().map(|s| s.rect.y).collect::<Vec<_>>(), [0.0, 4.5 * LINE, 5.5 * LINE]);
+    near(last_b.y + last_b.h, 4.5 * LINE);
 }
 
 #[test]
@@ -811,43 +859,9 @@ fn widths_shares_and_wrapping_hold_inside_scrolling_areas_and_list_rows() {
         near(at("one").w, 400.0 / 3.0);
         near(at("two").w, 800.0 / 3.0);
         assert_eq!((at("set").w, at("most").w), (200.0, 150.0));
-        assert!(at(LONG).h > 24.0);
+        assert!(at(LONG).h > LINE);
         near(at("b").x + at("b").w, 400.0);
     }
-}
-
-const FRAME: f64 = 1.0 / 60.0;
-const RED: Color = Color::rgb(255, 0, 0);
-
-fn boxed(color: Color, w: f32, h: f32) -> kui_core::Flex {
-    column(None::<&str>).padding(h / 2.0).width(w).background(color)
-}
-
-fn drawn(ui: &mut Ui, now: f64, color: Color) -> Vec<[f32; 5]> {
-    let quads = ui.frame(now).quads.iter().filter(|q| q.params[2] == 0.0 && q.color[..3] == color.0[..3]);
-    quads.map(|q| [q.rect[0], q.rect[1], q.rect[2], q.rect[3], q.color[3]]).collect()
-}
-
-fn film(ui: &mut Ui, now: &mut f64, color: Color) -> Vec<[f32; 5]> {
-    let mut shots = Vec::new();
-    while ui.needs_frame() {
-        *now += FRAME;
-        shots.extend(drawn(ui, *now, color).first());
-        assert!(shots.len() < 200 && *now < 100.0, "it never settles: {:?}", shots.last());
-    }
-    shots
-}
-
-fn with_state<T: Clone + 'static>(first: T, render: impl Fn(T) -> kui_core::Element + 'static) -> (Ui, State<T>, Rc<Cell<usize>>) {
-    let (kept, runs) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
-    let (k, r) = (kept.clone(), runs.clone());
-    let ui = screen(component(move |cx: &mut Cx| {
-        let state = cx.state(|| first.clone());
-        k.set(Some(state));
-        r.set(r.get() + 1);
-        render(state.get())
-    }));
-    (ui, kept.get().unwrap(), runs)
 }
 
 #[test]
@@ -1023,6 +1037,71 @@ fn an_animated_view_moves_to_its_new_place() {
     assert_eq!((xs[0], *xs.last().unwrap()), (0.0, 80.0));
     assert!(xs.windows(2).all(|w| (w[1] - w[0]).abs() < 20.0) && xs.len() > 15 && xs.len() < 60, "{xs:?}");
     assert_eq!(runs.get(), 2, "no frame of the animation runs the component");
+}
+
+/// How many frames it takes to get within a tenth of the end.
+fn frames_to_the_end(values: &[f32]) -> usize {
+    let (first, last) = (values[0], *values.last().unwrap());
+    values.iter().position(|v| (v - last).abs() < 0.1 * (first - last).abs()).unwrap()
+}
+
+#[test]
+fn a_press_is_faster_than_a_move_and_a_move_than_an_opening_and_none_goes_too_far() {
+    let mut now = 0.0;
+    let mut ui = screen(button("a"));
+    ui.pointer_pressed(5.0, 5.0);
+    let mut press = Vec::new();
+    while ui.needs_frame() {
+        now += FRAME;
+        press.push(shapes(&mut ui, now)[0].0[2]);
+    }
+    let (mut ui, on, _) = with_state(false, knob);
+    on.set(true);
+    let moving: Vec<_> = film(&mut ui, &mut now, RED).iter().map(|b| b[0]).collect();
+    let (mut ui, shown, _) = with_state(false, |shown| column(shown.then(|| boxed(RED, 40.0, 20.0).appear(Motion::slide(0.0, 80.0)))).into_element());
+    shown.set(true);
+    let opening: Vec<_> = film(&mut ui, &mut now, RED).iter().map(|b| b[1]).collect();
+    let times = [&press, &moving, &opening].map(|v| frames_to_the_end(v));
+    assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+    assert!(press.iter().all(|w| *w >= *press.last().unwrap()), "{press:?}");
+    assert!(moving.iter().all(|x| *x <= 80.0), "{moving:?}");
+    assert!(opening.iter().all(|y| *y >= 0.0), "{opening:?}");
+}
+
+#[test]
+fn text_and_outlines_change_colour_as_smoothly_as_backgrounds() {
+    let blue = Color::rgb(0, 0, 255);
+    let (mut ui, on, runs) = with_state(false, move |on| {
+        let color = if on { blue } else { RED };
+        let framed = |border: Option<Color>| {
+            let plain = column(None::<&str>).padding(10.0).background(Color::WHITE);
+            if let Some(color) = border { plain.border(color).animate() } else { plain.animate() }
+        };
+        column((text("a").color(color).animate(), framed(Some(color)), framed(on.then_some(blue)))).into_element()
+    });
+    let look = |ui: &mut Ui, now: f64| {
+        let quads = ui.frame(now).quads;
+        let ink = quads.iter().find(|q| q.params[2] == 1.0).unwrap().color;
+        let outlines: Vec<_> = quads.iter().filter(|q| q.params[2] == 0.0 && q.rect[2] == 20.0).map(|q| q.color).collect();
+        (ink, outlines[0], outlines[1])
+    };
+    assert_eq!(look(&mut ui, 0.0), (RED.0, RED.0, Color::WHITE.0));
+    on.set(true);
+    assert_eq!(look(&mut ui, 0.0), (RED.0, RED.0, Color::WHITE.0), "it starts where it was");
+    look(&mut ui, FRAME);
+    look(&mut ui, 2.0 * FRAME);
+    let (ink, outline, new) = look(&mut ui, 3.0 * FRAME);
+    for color in [ink, outline] {
+        assert!(color[0] > 0.1 && color[0] < 0.9 && color[2] > 0.1 && color[2] < 0.9, "{color:?}");
+    }
+    assert!(new[0] > 0.1 && new[0] < 0.9 && new[2] == 1.0 && new[3] == 1.0, "an outline that comes goes over from the background: {new:?}");
+    let mut now = 3.0 * FRAME;
+    while ui.needs_frame() {
+        now += FRAME;
+        ui.frame(now);
+    }
+    assert_eq!(look(&mut ui, now), (blue.0, blue.0, blue.0));
+    assert_eq!(runs.get(), 2);
 }
 
 #[test]

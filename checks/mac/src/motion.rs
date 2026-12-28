@@ -5,7 +5,7 @@ use kui_desktop::Moment;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
 
 use crate::{
-    hand::ESCAPE,
+    hand::{ESCAPE, on_the_way},
     script::{FRAME, SETTLE, Step, WINDOW, play},
 };
 
@@ -26,11 +26,6 @@ impl Kept {
         self.knob_x.clear();
         self.backdrop.clear();
         self.dialog.clear();
-    }
-
-    fn on_the_way(&self) -> usize {
-        let ends = [self.knob_x.iter().copied().fold(f32::MAX, f32::min), self.knob_x.iter().copied().fold(f32::MIN, f32::max)];
-        self.knob_x.iter().filter(|x| ends.iter().all(|e| (*x - e).abs() > 2.0)).count()
     }
 
     fn distance(&self) -> f32 {
@@ -58,7 +53,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.press("스위치", 0);
     }));
     then(LONG, Box::new(|h, s| {
-        s.ok("the knob of the switch moves over many frames", s.on_the_way() >= 4 && s.distance() == 24.0);
+        s.ok("the knob of the switch moves over many frames", on_the_way(&s.knob_x) >= 4 && s.distance() == 24.0);
         h.press("대화상자 열기", 0);
     }));
     then(LONG, Box::new(|h, s| {
@@ -82,7 +77,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.press("스위치", 0);
     }));
     then(LONG, Box::new(|_, s| {
-        s.ok("with reduced motion the knob jumps", s.on_the_way() == 0 && !s.knob_x.is_empty());
+        s.ok("with reduced motion the knob jumps", on_the_way(&s.knob_x) == 0 && !s.knob_x.is_empty());
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         // SAFETY: AppKit's own notification, posted without an object.
         unsafe { center.postNotificationName_object(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None) };
@@ -93,13 +88,13 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     }));
     then(LONG, Box::new(|_, s| {
         let reduced = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        s.ok(&format!("a notice from macOS brings back its own setting, which is {}", if reduced { "on" } else { "off" }), (s.on_the_way() < 4) == reduced && !s.knob_x.is_empty());
+        s.ok(&format!("a notice from macOS brings back its own setting, which is {}", if reduced { "on" } else { "off" }), (on_the_way(&s.knob_x) < 4) == reduced && !s.knob_x.is_empty());
     }));
     steps
 }
 
 pub fn run() {
-    let font = include_bytes!("../../../assets/fonts/NotoSansKR-hangul.ttf");
+    let font = include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf");
     let ui = Ui::new(component(crate::example_motion::moves), vec![font.to_vec()]);
     let kept = Kept { reduce_next: None, frames: 0, knob_x: Vec::new(), backdrop: Vec::new(), dialog: Vec::new() };
     play("motion", ui, steps(), kept, watch);

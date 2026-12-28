@@ -145,10 +145,16 @@ document.addEventListener('selectionchange', () => {
 });
 
 const elements = new Map();
-const TAGS = { scroll: 'div', layer: 'div', modal: 'div' };
+const TAGS = { scroll: 'div', layer: 'div', modal: 'div', tablist: 'div', tabpanel: 'div' };
+const CONTROLS = { checkbox: 'ariaChecked', switch: 'ariaChecked', tab: 'ariaSelected' };
+const htmlId = (id) => `kui-${id}`;
 function create(id, kind) {
-  const element = document.createElement(TAGS[kind] ?? kind);
+  const element = document.createElement(TAGS[kind] ?? (CONTROLS[kind] ? 'button' : kind));
   element.dataset.id = id;
+  if (CONTROLS[kind] || kind === 'tablist' || kind === 'tabpanel') {
+    element.id = htmlId(id);
+    element.setAttribute('role', kind);
+  }
   if (kind === 'input') connectInput(element);
   if (kind === 'modal') {
     element.setAttribute('role', 'dialog');
@@ -176,21 +182,29 @@ function describe(items) {
     elements.delete(id);
   }
   const filled = new Map();
-  for (const [id, kind, container, inert, content, x, y, w, h, fontSize, label, value, placeholder] of items) {
+  for (const [id, kind, container, inert, content, x, y, w, h, fontSize, weight, on, pair, label, value, placeholder] of items) {
     let element = elements.get(id);
     if (!element) elements.set(id, element = create(id, kind));
     if (kind === 'input') {
       element.placeholder = placeholder;
       if (element.value !== value && composing?.input !== element) element.value = value;
     }
-    if (TAGS[kind] || kind === 'input') {
+    if (CONTROLS[kind]) element[CONTROLS[kind]] = on === 1;
+    if (kind === 'tab') {
+      element.tabIndex = on === 1 ? 0 : -1;
+      if (pair) element.setAttribute('aria-controls', htmlId(pair));
+      else element.removeAttribute('aria-controls');
+    }
+    if (kind === 'tabpanel') {
+      element.setAttribute('aria-labelledby', htmlId(pair));
+    } else if (TAGS[kind] || kind === 'input') {
       if (label) element.ariaLabel = label;
     } else if (element.textContent !== label) {
       element.textContent = label;
     }
     if (kind === 'scroll') element.firstChild.style.height = `${content}px`;
     element.inert = inert === 1;
-    const line = fontSize ? `font-size:${fontSize}px;line-height:1.5;` : '';
+    const line = fontSize ? `font-size:${fontSize}px;font-weight:${weight};line-height:1.5;` : '';
     const style = `left:${x}px;top:${y}px;width:${kind === 'span' ? Math.ceil(w) : w}px;height:${h}px;${line}`;
     if (element.placed !== style) element.style.cssText = element.placed = style;
     const parent = elements.get(container) ?? main;
@@ -207,7 +221,7 @@ const imports = {
   load_font(at, length) {
     const name = `kui-${fontNames.length}`;
     fontNames.push(name);
-    document.fonts.add(new FontFace(name, bytes(at, length).slice()));
+    document.fonts.add(new FontFace(name, bytes(at, length).slice(), { weight: '1 1000' }));
     document.documentElement.style.setProperty('--fonts', fontNames.join(','));
   },
   set_title: (at, length) => { document.title = readText(at, length); },
@@ -264,7 +278,11 @@ const pointer = (kind) => (event) => {
   if (result & NEEDS_FRAME) schedule();
   return result;
 };
-addEventListener('pointermove', pointer(0));
+addEventListener('pointermove', (event) => {
+  if (!(pointer(0)(event) & DRAGS) || press & DRAGS) return;
+  press |= DRAGS;
+  event.target.setPointerCapture?.(event.pointerId);
+});
 addEventListener('pointerdown', (event) => { press = event.button === 0 ? pointer(1)(event) : 0; });
 addEventListener('mousedown', (event) => { if (press & (USED_UP | DRAGS)) event.preventDefault(); });
 addEventListener('click', (event) => {
@@ -286,7 +304,18 @@ addEventListener('keydown', (event) => {
 
 const idOf = (element) => Number(element.closest?.('main button, main input')?.dataset.id ?? 0);
 main.addEventListener('click', (event) => {
-  if (event.target.closest('button')) app.kui_activate(idOf(event.target));
+  if (!event.target.closest('button')) return;
+  app.kui_activate(idOf(event.target));
+  schedule();
+});
+const KEYS = { ArrowLeft: 0, ArrowRight: 1, Home: 2, End: 3 };
+main.addEventListener('keydown', (event) => {
+  const role = event.target.getAttribute('role');
+  if (event.key === 'Enter' && (role === 'checkbox' || (role === 'switch' && event.repeat))) event.preventDefault();
+  if (role !== 'tab' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (!(event.key in KEYS) || !app.kui_key(KEYS[event.key])) return;
+  event.preventDefault();
+  schedule();
 });
 // The browser can fire focus events while a frame is removing an element, and the app cannot be entered twice.
 const setFocus = (id, ring) => queueMicrotask(() => {

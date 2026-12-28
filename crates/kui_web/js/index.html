@@ -13,8 +13,9 @@ main > div, main div { white-space: normal }
 main .scroll { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none }
 main .scroll > i { width: 1px; pointer-events: none }
 main button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
-main input { padding: 0 14px; border-radius: 0; opacity: .01; appearance: none }
-main ::selection { background: rgb(37 99 235 / .28) }
+main [role=switch], main [role=tab] { touch-action: pan-y }
+main input { padding: 0 12px; border-radius: 0; opacity: .01; appearance: none }
+main ::selection { background: rgb(21 96 234 / .28) }
 </style>
 <canvas aria-hidden="true"></canvas>
 <main></main>

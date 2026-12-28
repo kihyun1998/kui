@@ -12,7 +12,7 @@ use std::{
 use gpu::Gpu;
 pub use gpu::render_to_pixels;
 use keys::{Command, command};
-use kui_core::{Backend, Cursor, Edit, Ui, on_wake};
+use kui_core::{Backend, Cursor, Edit, Key, Ui, on_wake};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
@@ -163,9 +163,10 @@ impl Runner {
                     self.ui.submit(id);
                 }
             }
-            Some(Command::Activate) if !event.repeat => {
-                if let Some(id) = self.ui.focused() {
-                    self.ui.activate(id);
+            Some(Command::Press { key: Key::Enter | Key::Space, .. }) if event.repeat => {}
+            Some(Command::Press { key, or }) => {
+                if let (false, Some(step)) = (self.ui.press_key(key), or) {
+                    self.ui.scroll_step(step);
                 }
             }
             Some(Command::Dismiss) => {

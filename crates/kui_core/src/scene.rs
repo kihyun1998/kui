@@ -32,6 +32,13 @@ impl Color {
         Self([self.0[0], self.0[1], self.0[2], a])
     }
 
+    /// How it looks in front of `below`. One of them must be visible.
+    pub(crate) fn over(self, below: Self) -> Self {
+        let ([.., a], [.., b]) = (self.0, below.0);
+        let alpha = a + b * (1.0 - a);
+        below.mix(self, a / alpha).alpha(alpha)
+    }
+
     pub fn mix(self, other: Self, t: f32) -> Self {
         Self(std::array::from_fn(|i| self.0[i] + (other.0[i] - self.0[i]) * t))
     }
@@ -81,6 +88,10 @@ pub(crate) struct Scene {
     pub opacity: f32,
 }
 
+/// How far the mark of the keyboard reaches. Half of it is space.
+const RING: f32 = 4.0;
+/// How far outside its edge the shaders draw a shadow at half strength, as a share of its softness. CSS does so on the edge.
+const SHADOW_MIDDLE: f32 = 0.25;
 const NO_CLIP: [f32; 4] = [-1e6, -1e6, 1e6, 1e6];
 
 impl Default for Scene {
@@ -115,8 +126,22 @@ impl Scene {
         self.push(r, [radius, 0.0, 0.0, 0.0], color, [0.0; 4]);
     }
 
-    pub fn shadow(&mut self, r: Rect, radius: f32, softness: f32, color: Color) {
-        self.push(r, [radius, softness, 0.0, 0.0], color, [0.0; 4]);
+    /// A box with a line inside its edge.
+    pub fn outlined(&mut self, r: Rect, radius: f32, width: f32, line: Color, fill: Color) {
+        self.rect(r, radius, line);
+        self.rect(r.inset(width, width), (radius - width).max(0.0), fill);
+    }
+
+    /// Marks what has the keyboard with a line around `r`, a little away from it.
+    pub fn ring(&mut self, r: Rect, radius: f32, color: Color, ground: Color) {
+        self.outlined(r.inset(-RING, -RING), radius + RING, RING / 2.0, color, ground);
+    }
+
+    /// A soft shadow, as wide as CSS draws one with the same `blur`.
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color) {
+        let softness = blur * 0.75;
+        let inwards = softness * SHADOW_MIDDLE;
+        self.push(r.inset(inwards, inwards), [(radius - inwards).max(0.0), softness, 0.0, 0.0], color, [0.0; 4]);
     }
 
     pub fn glyph(&mut self, r: Rect, uv: [f32; 4], color: Color) {

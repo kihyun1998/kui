@@ -4,7 +4,7 @@ kui is a free, open source Rust UI framework with a component library in the spi
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
 2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go. Left: desktop accessibility.
-3. **The first 12 components:** Button, Text, Input, Checkbox, Switch, Card, Tabs, Dialog, Dropdown menu, Tooltip, Toast, long list.
+3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list. Left: Dialog, Dropdown menu, Tooltip, Toast.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
 Mobile and embedded Linux come after the first release.
@@ -19,7 +19,9 @@ Mobile and embedded Linux come after the first release.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
 - Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find and screen readers only reach the rows in view.
 - Tooltips need a hover event, which apps cannot get yet.
-- Animation covers opacity, position, size and background colour. Text and border colours still jump, and the spring cannot be tuned.
+- Animation covers opacity, position, size and colours. Its three speeds, for a press, a move and an opening, cannot be tuned.
+- No control can be disabled, and a checkbox cannot be partly on.
+- A tab set does not wrap or scroll its names, so they can be wider than the window.
 - A view that is partly transparent lets its overlapping parts show through each other, so a bordered box looks slightly tinted while it fades.
 - Reduced motion follows the system on macOS and the web only.
 - Scrolling is vertical only, and does not stretch past the end on macOS.

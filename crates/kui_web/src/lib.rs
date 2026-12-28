@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, fmt::Write, mem::size_of_val, ops::Range};
 
-use kui_core::{Backend, Editing, Frame, Role, Ui, on_wake};
+use kui_core::{Backend, Editing, Frame, Key, Role, Ui, on_wake};
 
 #[link(wasm_import_module = "kui")]
 unsafe extern "C" {
@@ -128,6 +128,9 @@ extern "C" fn kui_pointer(kind: u32, x: f32, y: f32) -> u32 {
             }
             _ => p.ui.pointer_left(),
         }
+        if p.ui.is_dragging() {
+            result |= DRAGS;
+        }
         if p.ui.needs_frame() { result | NEEDS_FRAME } else { result }
     })
 }
@@ -145,6 +148,13 @@ extern "C" fn kui_focus(id: f64, ring: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn kui_scrolled(id: f64, offset: f64) {
     with_ui(|p| p.ui.set_scroll(id as u64, offset));
+}
+
+/// Returns whether what has the keyboard used the key.
+#[unsafe(no_mangle)]
+extern "C" fn kui_key(key: u32) -> u32 {
+    let key = [Key::Left, Key::Right, Key::Home, Key::End][key as usize];
+    with_ui(|p| u32::from(p.ui.press_key(key)))
 }
 
 /// Returns whether Escape did something.
@@ -204,6 +214,11 @@ fn semantics_json(ui: &Ui) -> String {
             Role::Text => "span",
             Role::Button => "button",
             Role::Input => "input",
+            Role::Checkbox => "checkbox",
+            Role::Switch => "switch",
+            Role::TabList => "tablist",
+            Role::Tab => "tab",
+            Role::TabPanel => "tabpanel",
             Role::Scroll => "scroll",
             Role::Layer => "layer",
             Role::Modal => "modal",
@@ -213,7 +228,8 @@ fn semantics_json(ui: &Ui) -> String {
         let (outer, offset) = containers.get(&inside).copied().unwrap_or_default();
         let (x, y) = (r.x - outer.x, f64::from(r.y - outer.y) + offset);
         let (inert, content) = (u8::from(s.inert), s.scroll.content);
-        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{content},{x:.2},{y:.2},{},{},{}", r.w, r.h, s.font_size);
+        let (on, pair, weight) = (u8::from(s.on == Some(true)), s.pair.unwrap_or(0), s.weight.number());
+        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{content},{x:.2},{y:.2},{},{},{},{weight},{on},{pair}", r.w, r.h, s.font_size);
         for text in [&s.label, &s.value, &s.placeholder] {
             out.push(',');
             push_json(&mut out, text);

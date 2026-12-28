@@ -14,7 +14,7 @@ fn form(cx: &mut Cx) -> impl View {
         s if s.is_empty() => "아직 보낸 이름이 없습니다".to_string(),
         s => format!("보낸 이름: {s}"),
     };
-    let card = column((
+    let card = card((
         text("한글 입력").size(24.0),
         text(greeting).color(Token::Muted),
         input("이름", name.get()).placeholder("이름").width(320.0).on_change(move |v| name.set(v)).on_submit(send),
@@ -27,14 +27,11 @@ fn form(cx: &mut Cx) -> impl View {
         text(result).color(Token::Muted),
     ))
     .gap(16.0)
-    .padding(28.0)
-    .background(Token::Surface)
-    .border(Token::Border)
-    .radius(Radius::Panel);
+    .padding(28.0);
 
     themed(if dark.get() { Theme::dark() } else { Theme::light() }, column(card).center().fill())
 }
 
 fn main() {
-    App::new(form).title("kui 입력").size(520.0, 480.0).font(*include_bytes!("../../../assets/fonts/NotoSansKR-hangul.ttf")).run();
+    App::new(form).title("kui 입력").size(520.0, 480.0).font(*include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

@@ -8,9 +8,15 @@ use winit::{
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Edit(Edit),
-    MoveFocus { backwards: bool },
+    MoveFocus {
+        backwards: bool,
+    },
     Submit,
-    Activate,
+    /// Goes to the view that has the keyboard, and scrolls if that has no use for it.
+    Press {
+        key: kui_core::Key,
+        or: Option<ScrollStep>,
+    },
     Copy,
     Cut,
     Paste,
@@ -37,12 +43,16 @@ fn read(key: &Key, physical: PhysicalKey, text: Option<&str>, modifiers: Modifie
         _ => {}
     }
     if !typing {
+        let press = |key| Command::Press { key, or: None };
         return Some(match key {
-            Key::Named(NamedKey::Enter | NamedKey::Space) => Command::Activate,
+            Key::Named(NamedKey::Enter) => press(kui_core::Key::Enter),
+            Key::Named(NamedKey::Space) => press(kui_core::Key::Space),
+            Key::Named(NamedKey::ArrowLeft) if modifiers.is_empty() => press(kui_core::Key::Left),
+            Key::Named(NamedKey::ArrowRight) if modifiers.is_empty() => press(kui_core::Key::Right),
             Key::Named(NamedKey::ArrowUp) => Command::Scroll(ScrollStep::Lines(-1.0)),
             Key::Named(NamedKey::ArrowDown) => Command::Scroll(ScrollStep::Lines(1.0)),
-            Key::Named(NamedKey::Home) => Command::Scroll(ScrollStep::Start),
-            Key::Named(NamedKey::End) => Command::Scroll(ScrollStep::End),
+            Key::Named(NamedKey::Home) => Command::Press { key: kui_core::Key::Home, or: Some(ScrollStep::Start) },
+            Key::Named(NamedKey::End) => Command::Press { key: kui_core::Key::End, or: Some(ScrollStep::End) },
             _ => return None,
         });
     }
@@ -145,6 +155,23 @@ mod tests {
     fn space_types_in_an_input_and_presses_a_button() {
         let space = |typing| read(&Key::Named(NamedKey::Space), PhysicalKey::Code(KeyCode::Space), Some(" "), ModifiersState::empty(), typing);
         assert_eq!(space(true), Some(Command::Edit(Edit::Insert(" ".into()))));
-        assert_eq!(space(false), Some(Command::Activate));
+        assert_eq!(space(false), Some(Command::Press { key: kui_core::Key::Space, or: None }));
+    }
+
+    #[test]
+    fn keys_go_to_the_control_first_and_only_home_and_end_scroll_otherwise() {
+        let pressed = |key, modifiers| read(&Key::Named(key), PhysicalKey::Code(KeyCode::F1), None, modifiers, false);
+        let none = ModifiersState::empty();
+        for (named, key, or) in [
+            (NamedKey::Enter, kui_core::Key::Enter, None),
+            (NamedKey::ArrowLeft, kui_core::Key::Left, None),
+            (NamedKey::ArrowRight, kui_core::Key::Right, None),
+            (NamedKey::Home, kui_core::Key::Home, Some(ScrollStep::Start)),
+            (NamedKey::End, kui_core::Key::End, Some(ScrollStep::End)),
+        ] {
+            assert_eq!(pressed(named, none), Some(Command::Press { key, or }));
+        }
+        assert_eq!(pressed(NamedKey::ArrowLeft, SHORTCUT), None, "a shortcut of the window or the system");
+        assert_eq!(pressed(NamedKey::ArrowDown, none), Some(Command::Scroll(ScrollStep::Lines(1.0))));
     }
 }

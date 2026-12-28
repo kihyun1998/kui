@@ -1,6 +1,6 @@
 import { check, sleep } from './browser.mjs';
 
-const ACCENT = [37, 99, 235];
+const ACCENT = [21, 96, 234];
 const QUESTION = '움직이며 열리고 닫힙니다';
 
 await check('motion', { width: 560, height: 640 }, async (page) => {
@@ -59,8 +59,8 @@ await check('motion', { width: 560, height: 640 }, async (page) => {
   await settle();
   await page.shot('dialog');
   const closing = await film(...corner, () => page.key('Escape', 27));
-  const fading = closing.filter((row) => row[0][0] > closing[0][0][0] && row[0][0] < 246);
-  ok('a closed dialog fades', [closing.at(-1)[0][0], new Set(fading.map(String)).size >= 3], [246, true]);
+  const fading = closing.filter((row) => row[0][0] > closing[0][0][0] && row[0][0] < 255);
+  ok('a closed dialog fades', [closing.at(-1)[0][0], new Set(fading.map(String)).size >= 3], [255, true]);
   ok('a screen reader does not see it while it does', fading.every((row) => !row.asked));
   ok('the keyboard is back at the button', await run('document.activeElement.textContent'), '대화상자 열기');
 

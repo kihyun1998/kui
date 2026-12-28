@@ -2,12 +2,34 @@ use std::rc::Rc;
 
 use crate::{
     scene::{Color, Rect},
-    spring::{Glide, REST_PIXELS, REST_UNIT, Spring, step_all},
+    spring::{Glide, Pace, REST_PIXELS, REST_UNIT, Spring},
     theme::Theme,
     view::Motion,
 };
 
 const SAME_PLACE: f32 = 0.01;
+
+/// A colour that moves without passing through black when one end is transparent.
+#[derive(Default)]
+pub(crate) struct Shade {
+    premultiplied: Glide<4>,
+}
+
+impl Shade {
+    pub fn to(&mut self, color: Color, smooth: bool) {
+        let [r, g, b, a] = color.0;
+        self.premultiplied.to([r * a, g * a, b * a, a], smooth);
+    }
+
+    pub fn drawn(&self) -> Color {
+        let [r, g, b, a] = self.premultiplied.drawn();
+        if a <= 0.0 { Color::TRANSPARENT } else { Color([r / a, g / a, b / a, a].map(|v| v.clamp(0.0, 1.0))) }
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
+        self.premultiplied.step(dt, REST_UNIT)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Animation {
@@ -15,7 +37,13 @@ pub(crate) struct Animation {
     pub press: Spring,
     pub size: Glide<2>,
     pub opacity: Glide<1>,
-    premultiplied_fill: Glide<4>,
+    /// Whether a toggle is on or an input has the keyboard, from 0 to 1.
+    pub on: Glide<1>,
+    /// Where the marker of a tab list starts, and how wide it is.
+    pub marker: Glide<2>,
+    /// The background of a container, or the colour of text.
+    pub fill: Shade,
+    pub outline: Shade,
     presence: Spring,
     lag: [Spring; 2],
     in_surface: [f32; 2],
@@ -59,27 +87,22 @@ impl Animation {
         self.in_surface = spot.in_surface;
     }
 
-    pub fn fill_with(&mut self, color: Color, smooth: bool) {
-        let [r, g, b, a] = color.0;
-        self.premultiplied_fill.to([r * a, g * a, b * a, a], smooth);
-    }
-
     pub fn step(&mut self, dt: f32) -> bool {
-        step_all([&mut self.hover, &mut self.press, &mut self.presence], dt, REST_UNIT)
-            | step_all(&mut self.lag, dt, REST_PIXELS)
+        self.lag.iter_mut().fold(false, |moving, s| moving | s.step(dt, Pace::Move, REST_PIXELS))
+            | self.hover.step(dt, Pace::Move, REST_UNIT)
+            | self.press.step(dt, Pace::Press, REST_UNIT)
+            | self.presence.step(dt, Pace::Opening, REST_UNIT)
             | self.size.step(dt, REST_PIXELS)
             | self.opacity.step(dt, REST_UNIT)
-            | self.premultiplied_fill.step(dt, REST_UNIT)
+            | self.on.step(dt, REST_UNIT)
+            | self.marker.step(dt, REST_PIXELS)
+            | self.fill.step(dt)
+            | self.outline.step(dt)
     }
 
     pub fn drawn_rect(&self, rect: Rect, shift: [f32; 2]) -> Rect {
         let [w, h] = self.size.drawn().map(|v| v.max(0.0));
         Rect { x: rect.x + shift[0], y: rect.y + shift[1], w, h }
-    }
-
-    pub fn drawn_fill(&self) -> Color {
-        let [r, g, b, a] = self.premultiplied_fill.drawn();
-        if a <= 0.0 { Color::TRANSPARENT } else { Color([r / a, g / a, b / a, a].map(|v| v.clamp(0.0, 1.0))) }
     }
 }
 
@@ -136,6 +159,8 @@ impl Inside {
 #[derive(Clone)]
 pub(crate) struct Around {
     pub theme: Rc<Theme>,
+    /// The colour behind what is drawn.
+    pub ground: Color,
     pub opacity: f32,
     pub shift: [f32; 2],
     pub slide: [f32; 2],

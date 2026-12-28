@@ -1,10 +1,14 @@
-use std::{any::TypeId, rc::Rc};
+use std::{any::TypeId, cell::Cell, rc::Rc};
 
 use crate::{
     scene::Color,
     state::Cx,
+    text::Style,
     theme::{Paint, Radius, Theme, Token},
 };
+
+pub(crate) const FONT_SIZE: f32 = 14.0;
+pub(crate) const LINE_HEIGHT: f32 = 1.5;
 
 /// Anything that can appear on screen.
 pub trait View: Sized {
@@ -19,7 +23,7 @@ pub trait View: Sized {
         element
     }
 
-    /// Moves to a new opacity, position, size or background colour instead of jumping to it.
+    /// Moves to a new opacity, position, size or colour instead of jumping to it.
     ///
     /// It moves when its place inside its container changes, and goes along at once when the container itself moves or
     /// the window changes size. Only what is drawn takes time: clicks, layout and screen readers use the new place.
@@ -46,6 +50,8 @@ pub trait View: Sized {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Motion {
     pub(crate) from: [f32; 2],
+    /// Whether it also goes with the motion, or at once.
+    pub(crate) leaves: bool,
 }
 
 impl Motion {
@@ -56,7 +62,7 @@ impl Motion {
 
     /// Fades in while it moves to its place from `x` to the right of it and `y` below it.
     pub const fn slide(x: f32, y: f32) -> Self {
-        Self { from: [x, y] }
+        Self { from: [x, y], leaves: true }
     }
 }
 
@@ -80,6 +86,10 @@ pub(crate) enum Kind {
     Text(Text),
     Flex(Flex),
     Input(Input),
+    Toggle(Toggle),
+    TabList(TabList),
+    Tab,
+    TabPanel(String, Box<Element>),
     Themed(Rc<Theme>, Box<Element>),
     Scroll(Scroll),
     List(List),
@@ -155,21 +165,54 @@ tuple_children!(A B C D E F G H I J);
 tuple_children!(A B C D E F G H I J K);
 tuple_children!(A B C D E F G H I J K L);
 
+/// How thick the strokes of text are. A font without a weight axis draws all of them alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Weight {
+    #[default]
+    Regular,
+    Medium,
+    Semibold,
+}
+
+impl Weight {
+    pub(crate) const ALL: [Self; 3] = [Self::Regular, Self::Medium, Self::Semibold];
+
+    /// The number fonts and CSS use for it.
+    pub const fn number(self) -> u16 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::Semibold => 600,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Text {
     pub(crate) content: String,
     pub(crate) size: f32,
+    pub(crate) weight: Weight,
     pub(crate) color: Paint,
     pub(crate) grow: f32,
 }
 
+/// Text in one size, weight and colour, 14 pixels high unless it is given another [`size`](Text::size).
 pub fn text(content: impl Into<String>) -> Text {
-    Text { content: content.into(), size: 16.0, color: Token::Text.into(), grow: 0.0 }
+    Text { content: content.into(), size: FONT_SIZE, weight: Weight::Regular, color: Token::Text.into(), grow: 0.0 }
 }
 
 impl Text {
+    pub(crate) fn style(&self) -> Style {
+        Style { size: self.size, weight: self.weight }
+    }
+
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn weight(mut self, weight: Weight) -> Self {
+        self.weight = weight;
         self
     }
 
@@ -217,6 +260,8 @@ pub enum Align {
 }
 
 pub(crate) struct Press {
+    /// The colour that comes over it under the pointer, and how much of it.
+    pub hovered: (Paint, f32),
     pub on_click: Option<Rc<dyn Fn()>>,
 }
 
@@ -234,6 +279,8 @@ pub struct Flex {
     pub(crate) background: Paint,
     pub(crate) border: Option<Paint>,
     pub(crate) radius: Radius,
+    /// Whether it throws a soft shadow.
+    pub(crate) raised: bool,
     pub(crate) press: Option<Press>,
     pub(crate) children: Vec<Element>,
 }
@@ -255,6 +302,7 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         background: Color::TRANSPARENT.into(),
         border: None,
         radius: Radius::Fixed(0.0),
+        raised: false,
         press: None,
         children: out,
     }
@@ -360,6 +408,15 @@ impl View for Flex {
     }
 }
 
+/// A frame around `children`, placed from top to bottom: the surface of the theme with a thin line and a soft shadow.
+///
+/// It is a [`column`](fn@column) and can be changed like one.
+pub fn card(children: impl Children) -> Flex {
+    let mut card = column(children).padding(18.0).background(Token::Surface).border(Token::Border).radius(Radius::Panel);
+    card.raised = true;
+    card
+}
+
 pub struct Button {
     label: String,
     on_click: Option<Rc<dyn Fn()>>,
@@ -394,13 +451,149 @@ impl Button {
 
 impl View for Button {
     fn into_element(self) -> Element {
-        let (ink, fill) = if self.secondary { (Token::Text, Token::Surface) } else { (Token::OnAccent, Token::Accent) };
-        let mut flex = row(text(self.label).color(ink)).center().background(fill).radius(Radius::Control);
-        flex.border = self.secondary.then_some(Token::Border.into());
-        flex.padding = [18.0, 10.0];
+        let (ink, fill, hovered) = if self.secondary { (Token::Text, Token::Well, 0.05) } else { (Token::Background, Token::Text, 0.16) };
+        let mut flex = row(text(self.label).weight(Weight::Medium).color(ink)).center().background(fill).radius(Radius::Control);
+        flex.padding = [15.0, 7.5];
         flex.grow = self.grow;
-        flex.press = Some(Press { on_click: self.on_click });
+        flex.press = Some(Press { hovered: (ink.into(), hovered), on_click: self.on_click });
         flex.into_element()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ToggleKind {
+    Checkbox,
+    Switch,
+}
+
+/// A checkbox or a switch with its label.
+pub struct Toggle {
+    pub(crate) kind: ToggleKind,
+    pub(crate) label: String,
+    pub(crate) on: bool,
+    pub(crate) on_change: Option<Rc<dyn Fn(bool)>>,
+}
+
+/// A box to tick, with its label after it. A click on either changes it, and so does Space.
+///
+/// With [`on_change`](Toggle::on_change), it always shows `on`, so the app must store each change.
+/// Without it, it keeps its own value and `on` is where it starts.
+pub fn checkbox(label: impl Into<String>, on: bool) -> Toggle {
+    Toggle { kind: ToggleKind::Checkbox, label: label.into(), on, on_change: None }
+}
+
+/// A setting to turn on or off, with its label before it. Its knob can also be dragged.
+///
+/// The knob sits at the end of the width it gets, so switches in a [`stretch`](Flex::stretch)ed column line up.
+/// It keeps its value as a [`checkbox`] does.
+pub fn switch(label: impl Into<String>, on: bool) -> Toggle {
+    Toggle { kind: ToggleKind::Switch, label: label.into(), on, on_change: None }
+}
+
+impl Toggle {
+    /// Runs with the new value when a person changes it.
+    pub fn on_change(mut self, action: impl Fn(bool) + 'static) -> Self {
+        self.on_change = Some(Rc::new(action));
+        self
+    }
+}
+
+impl View for Toggle {
+    fn into_element(self) -> Element {
+        plain(Kind::Toggle(self))
+    }
+}
+
+/// A row of names, with what belongs to the chosen one below it.
+pub struct Tabs {
+    label: String,
+    names: Vec<String>,
+    chosen: usize,
+    content: Rc<dyn Fn(usize) -> Element>,
+    on_change: Option<Rc<dyn Fn(usize)>>,
+}
+
+/// A row of `names` to choose from, with `content` for the chosen one below it. `label` is what a screen reader calls the row.
+///
+/// Only the content of the chosen tab is built, so state made inside it is lost once another is chosen. The left and
+/// right arrows, Home and End choose with the keyboard, and the marker can be dragged.
+///
+/// With [`on_change`](Tabs::on_change), it always shows `chosen`, so the app must store each change.
+/// Without it, it keeps its own choice and `chosen` is where it starts. Past the end, the last one is chosen.
+pub fn tabs<V: View>(label: impl Into<String>, names: impl IntoIterator<Item: Into<String>>, chosen: usize, content: impl Fn(usize) -> V + 'static) -> Tabs {
+    let names = names.into_iter().map(Into::into).collect();
+    Tabs { label: label.into(), names, chosen, content: Rc::new(move |i| content(i).into_element()), on_change: None }
+}
+
+impl Tabs {
+    /// Runs with the place of the new tab, counted from 0, when a person chooses it.
+    pub fn on_change(mut self, action: impl Fn(usize) + 'static) -> Self {
+        self.on_change = Some(Rc::new(action));
+        self
+    }
+}
+
+/// The choice a tab set shows, kept by its component.
+#[derive(Clone, Copy)]
+struct Shown {
+    given: usize,
+    own: usize,
+    shown: usize,
+    motion: Option<Motion>,
+}
+
+impl Shown {
+    const SLIDE: f32 = 26.0;
+
+    fn next(self, given: usize, held: bool, count: usize) -> Self {
+        let own = if held || given != self.given { given } else { self.own };
+        let shown = own.min(count.saturating_sub(1));
+        let motion = if shown == self.shown {
+            self.motion
+        } else {
+            let from = if shown > self.shown { Self::SLIDE } else { -Self::SLIDE };
+            Some(Motion { from: [from, 0.0], leaves: false })
+        };
+        Self { given, own, shown, motion }
+    }
+}
+
+pub(crate) struct TabList {
+    pub label: String,
+    pub names: Vec<String>,
+    pub chosen: usize,
+    pub on_choose: Rc<dyn Fn(usize)>,
+}
+
+impl TabList {
+    pub fn children(&self) -> Vec<Element> {
+        self.names.iter().map(|_| plain(Kind::Tab)).collect()
+    }
+}
+
+impl Tabs {
+    fn build(&self, cx: &mut Cx) -> Element {
+        const GAP: f32 = 12.0;
+        let (chosen, held, count) = (self.chosen, self.on_change.is_some(), self.names.len());
+        let kept = cx.state(|| Cell::new(Shown { given: chosen, own: chosen, shown: chosen.min(count.saturating_sub(1)), motion: None }));
+        let Shown { shown, motion, .. } = kept.with(|kept| {
+            kept.set(kept.get().next(chosen, held, count));
+            kept.get()
+        });
+        let on_choose = self.on_change.clone().unwrap_or_else(|| Rc::new(move |own| kept.update(move |kept| kept.set(Shown { own, ..kept.get() }))));
+        let list = plain(Kind::TabList(TabList { label: self.label.clone(), names: self.names.clone(), chosen: shown, on_choose }));
+        let panel = self.names.get(shown).map(|name| {
+            let mut panel = keyed(shown, plain(Kind::TabPanel(name.clone(), Box::new((self.content)(shown)))));
+            panel.look.appear = motion;
+            panel
+        });
+        column((list, panel)).gap(GAP).stretch().into_element()
+    }
+}
+
+impl View for Tabs {
+    fn into_element(self) -> Element {
+        plain(Kind::Component(TypeId::of::<Self>(), Rc::new(move |cx| self.build(cx))))
     }
 }
 
