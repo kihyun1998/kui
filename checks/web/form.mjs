@@ -26,6 +26,8 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   await page.compose('새');
   await page.insert('새');
   ok('composing in the middle', await value(), '한새글');
+  await page.key('Enter', 13, '\r', true);
+  ok('Enter that repeats does not submit again', await shows('보낸 이름: 한글'));
 
   await page.mouse('mousePressed', name.x + 15, name.cy);
   await page.mouse('mouseMoved', name.x + 200, name.cy);

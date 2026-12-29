@@ -134,7 +134,7 @@ function connectInput(input) {
   input.addEventListener('input', () => sendInput(input));
   input.addEventListener('scroll', () => sendInput(input));
   input.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Enter' || event.repeat || event.isComposing || event.keyCode === 229) return;
     app.kui_submit(Number(input.dataset.id));
     schedule();
   });

@@ -96,9 +96,9 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         await mouse('mouseReleased', x, y);
         await sleep(150);
       },
-      async key(key, keyCode, text) {
+      async key(key, keyCode, text, autoRepeat = false) {
         const event = { key, code: key, windowsVirtualKeyCode: keyCode };
-        await send('Input.dispatchKeyEvent', { type: 'keyDown', text, ...event });
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', text, autoRepeat, ...event });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
         await sleep(150);
       },
