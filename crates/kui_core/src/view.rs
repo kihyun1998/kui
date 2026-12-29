@@ -5,6 +5,7 @@ use crate::{
     state::Cx,
     text::Style,
     theme::{Paint, Radius, Theme, Token},
+    tick::Mark,
 };
 
 pub(crate) const FONT_SIZE: f32 = 14.0;
@@ -77,6 +78,8 @@ pub(crate) struct Look {
 /// A description of one piece of the screen, compared with the previous one on each run of its component.
 pub struct Element {
     pub(crate) key: Option<String>,
+    /// What its tooltip says.
+    pub(crate) tooltip: Option<String>,
     pub(crate) look: Look,
     pub(crate) kind: Kind,
 }
@@ -95,6 +98,8 @@ pub(crate) enum Kind {
     Scroll(Scroll),
     List(List),
     Layer(Layer),
+    /// A mark in a square with sides this long.
+    Mark(Mark, f32, Paint),
     Component(TypeId, Render),
     Nothing,
 }
@@ -105,8 +110,8 @@ impl View for Element {
     }
 }
 
-fn plain(kind: Kind) -> Element {
-    Element { key: None, look: Look { opacity: 1.0, animate: false, appear: None }, kind }
+pub(crate) fn plain(kind: Kind) -> Element {
+    Element { key: None, tooltip: None, look: Look { opacity: 1.0, animate: false, appear: None }, kind }
 }
 
 /// Gives a view a name among its siblings, so its state follows it when the order changes.
@@ -260,7 +265,15 @@ pub enum Align {
     End,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PressKind {
+    Button,
+    MenuButton { open: bool },
+    MenuItem { chosen: Option<bool> },
+}
+
 pub(crate) struct Press {
+    pub kind: PressKind,
     /// The colour that comes over it under the pointer, and how much of it.
     pub hovered: (Paint, f32),
     pub on_click: Option<Rc<dyn Fn()>>,
@@ -283,6 +296,8 @@ pub struct Flex {
     /// Whether it throws a soft shadow.
     pub(crate) raised: bool,
     pub(crate) press: Option<Press>,
+    /// Whether a highlight slides to the child that has the keyboard.
+    pub(crate) highlight: bool,
     pub(crate) children: Vec<Element>,
 }
 
@@ -305,6 +320,7 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         radius: Radius::Fixed(0.0),
         raised: false,
         press: None,
+        highlight: false,
         children: out,
     }
 }
@@ -418,16 +434,24 @@ pub fn card(children: impl Children) -> Flex {
     card
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ButtonLook {
+    Main,
+    Secondary,
+    Danger,
+}
+
 pub struct Button {
     label: String,
     on_click: Option<Rc<dyn Fn()>>,
-    secondary: bool,
+    look: ButtonLook,
     grow: f32,
+    tooltip: Option<String>,
 }
 
 /// A button with a text label.
 pub fn button(label: impl Into<String>) -> Button {
-    Button { label: label.into(), on_click: None, secondary: false, grow: 0.0 }
+    Button { label: label.into(), on_click: None, look: ButtonLook::Main, grow: 0.0, tooltip: None }
 }
 
 impl Button {
@@ -439,7 +463,19 @@ impl Button {
 
     /// Looks quieter, for an action beside the main one.
     pub fn secondary(mut self) -> Self {
-        self.secondary = true;
+        self.look = ButtonLook::Secondary;
+        self
+    }
+
+    /// Explains it in one line of text, for a pointer that rests on it and for the keyboard.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Looks dangerous, for an action that deletes something.
+    pub fn danger(mut self) -> Self {
+        self.look = ButtonLook::Danger;
         self
     }
 
@@ -450,15 +486,33 @@ impl Button {
     }
 }
 
+impl ButtonLook {
+    /// The colours of the label and of what is under it, and what goes over that under the pointer.
+    pub(crate) fn colors(self) -> (Token, Token, (Paint, f32)) {
+        const BLACK: Color = Color::rgb(0, 0, 0);
+        match self {
+            Self::Main => (Token::Background, Token::Text, (Token::Background.into(), 0.16)),
+            Self::Secondary => (Token::Text, Token::Well, (Token::Text.into(), 0.05)),
+            Self::Danger => (Token::OnDanger, Token::DangerFill, (BLACK.into(), 0.12)),
+        }
+    }
+}
+
 impl View for Button {
     fn into_element(self) -> Element {
-        let (ink, fill, hovered) = if self.secondary { (Token::Text, Token::Well, 0.05) } else { (Token::Background, Token::Text, 0.16) };
-        let mut flex = row(text(self.label).weight(Weight::Medium).color(ink)).center().background(fill).radius(Radius::Control);
-        flex.padding = [15.0, 7.5];
-        flex.grow = self.grow;
-        flex.press = Some(Press { hovered: (ink.into(), hovered), on_click: self.on_click });
-        flex.into_element()
+        let (ink, fill, hovered) = self.look.colors();
+        let label = text(self.label).weight(Weight::Medium).color(ink);
+        let button = pressable(label, fill, Press { kind: PressKind::Button, hovered, on_click: self.on_click }).grow(self.grow);
+        Element { tooltip: self.tooltip, ..button.into_element() }
     }
+}
+
+/// What a button looks like around `content`.
+pub(crate) fn pressable(content: impl Children, fill: Token, press: Press) -> Flex {
+    let mut flex = row(content).center().background(fill).radius(Radius::Control);
+    flex.padding = [15.0, 7.5];
+    flex.press = Some(press);
+    flex
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -473,6 +527,7 @@ pub struct Toggle {
     pub(crate) label: String,
     pub(crate) on: bool,
     pub(crate) on_change: Option<Rc<dyn Fn(bool)>>,
+    tooltip: Option<String>,
 }
 
 /// A box to tick, with its label after it. A click on either changes it, and so does Space.
@@ -480,7 +535,7 @@ pub struct Toggle {
 /// With [`on_change`](Toggle::on_change), it always shows `on`, so the app must store each change.
 /// Without it, it keeps its own value and `on` is where it starts.
 pub fn checkbox(label: impl Into<String>, on: bool) -> Toggle {
-    Toggle { kind: ToggleKind::Checkbox, label: label.into(), on, on_change: None }
+    Toggle { kind: ToggleKind::Checkbox, label: label.into(), on, on_change: None, tooltip: None }
 }
 
 /// A setting to turn on or off, with its label before it. Its knob can also be dragged.
@@ -488,7 +543,7 @@ pub fn checkbox(label: impl Into<String>, on: bool) -> Toggle {
 /// The knob sits at the end of the width it gets, so switches in a [`stretch`](Flex::stretch)ed column line up.
 /// It keeps its value as a [`checkbox`] does.
 pub fn switch(label: impl Into<String>, on: bool) -> Toggle {
-    Toggle { kind: ToggleKind::Switch, label: label.into(), on, on_change: None }
+    Toggle { kind: ToggleKind::Switch, label: label.into(), on, on_change: None, tooltip: None }
 }
 
 impl Toggle {
@@ -497,11 +552,17 @@ impl Toggle {
         self.on_change = Some(Rc::new(action));
         self
     }
+
+    /// Explains it in one line of text, for a pointer that rests on it and for the keyboard.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
 }
 
 impl View for Toggle {
-    fn into_element(self) -> Element {
-        plain(Kind::Toggle(self))
+    fn into_element(mut self) -> Element {
+        Element { tooltip: self.tooltip.take(), ..plain(Kind::Toggle(self)) }
     }
 }
 
@@ -608,6 +669,7 @@ pub struct Input {
     pub(crate) grow: f32,
     pub(crate) on_change: Option<Rc<dyn Fn(String)>>,
     pub(crate) on_submit: Option<Rc<dyn Fn()>>,
+    tooltip: Option<String>,
 }
 
 /// A one-line text field. `label` is what a screen reader calls it and is not drawn.
@@ -615,7 +677,7 @@ pub struct Input {
 /// With [`on_change`](Input::on_change), the field always shows `value`, so the app must store each change.
 /// Without it, the field keeps its own text and `value` is where it starts.
 pub fn input(label: impl Into<String>, value: impl Into<String>) -> Input {
-    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: None, grow: 0.0, on_change: None, on_submit: None }
+    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: None, grow: 0.0, on_change: None, on_submit: None, tooltip: None }
 }
 
 impl Input {
@@ -628,6 +690,12 @@ impl Input {
     /// Runs when Enter is pressed, but not when Enter only finishes a syllable.
     pub fn on_submit(mut self, action: impl Fn() + 'static) -> Self {
         self.on_submit = Some(Rc::new(action));
+        self
+    }
+
+    /// Explains it in one line of text, for a pointer that rests on it and for the keyboard.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -651,8 +719,8 @@ impl Input {
 }
 
 impl View for Input {
-    fn into_element(self) -> Element {
-        plain(Kind::Input(self))
+    fn into_element(mut self) -> Element {
+        Element { tooltip: self.tooltip.take(), ..plain(Kind::Input(self)) }
     }
 }
 
@@ -725,8 +793,18 @@ impl Placement {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LayerKind {
+    Plain,
+    Dialog,
+    Menu,
+}
+
 /// A view drawn above the rest of the window.
 pub struct Layer {
+    pub(crate) kind: LayerKind,
+    /// The least and the most width it takes, between which its content decides.
+    pub(crate) fit: Option<[f32; 2]>,
     pub(crate) label: String,
     pub(crate) child: Option<Box<Element>>,
     pub(crate) placement: Placement,
@@ -738,7 +816,7 @@ pub struct Layer {
 /// It fades in and out, unless [`appear`](View::appear) gives it another motion.
 /// `label` is what a screen reader calls it.
 pub fn layer(label: impl Into<String>, view: impl View) -> Layer {
-    Layer { label: label.into(), child: Some(Box::new(view.into_element())), placement: Placement::Center, modal: false, on_dismiss: None }
+    Layer { kind: LayerKind::Plain, fit: None, label: label.into(), child: Some(Box::new(view.into_element())), placement: Placement::Center, modal: false, on_dismiss: None }
 }
 
 impl Layer {

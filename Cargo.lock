@@ -1420,6 +1420,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "overlays"
+version = "0.0.0"
+dependencies = [
+ "kui",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

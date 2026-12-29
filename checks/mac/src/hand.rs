@@ -15,6 +15,8 @@ pub const ESCAPE: (&str, u16) = ("\u{1b}", 53);
 pub const SPACE: (&str, u16) = (" ", 49);
 pub const LEFT: (&str, u16) = ("\u{f702}", 123);
 pub const RIGHT: (&str, u16) = ("\u{f703}", 124);
+pub const UP: (&str, u16) = ("\u{f700}", 126);
+pub const DOWN: (&str, u16) = ("\u{f701}", 125);
 pub const HOME: (&str, u16) = ("\u{f729}", 115);
 pub const END: (&str, u16) = ("\u{f72b}", 119);
 
@@ -73,6 +75,11 @@ impl<'a> Hand<'a> {
 
     pub fn click(&self, x: f32, y: f32) {
         self.mouse(&[NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp], x, y);
+    }
+
+    /// Moves the mouse to a point without a press.
+    pub fn hover(&self, x: f32, y: f32) {
+        self.mouse(&[NSEventType::MouseMoved], x, y);
     }
 
     /// Presses the mouse at a point and keeps it down.

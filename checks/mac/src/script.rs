@@ -41,12 +41,24 @@ impl<T> DerefMut for Seen<T> {
 
 pub type Step<T> = Box<dyn FnOnce(&Hand, &mut Seen<T>)>;
 
-pub fn play<T: 'static>(check: &'static str, ui: Ui, steps: Vec<(Duration, Step<T>)>, kept: T, mut watch: impl FnMut(Moment, &mut Ui, &mut T) + 'static) {
+pub fn play<T: 'static>(check: &'static str, ui: Ui, steps: Vec<(Duration, Step<T>)>, kept: T, watch: impl FnMut(Moment, &mut Ui, &mut T) + 'static) {
+    play_in(WINDOW, check, ui, steps, kept, watch);
+}
+
+/// Like [`play`], in a window of another size.
+pub fn play_in<T: 'static>(
+    window: [f32; 2],
+    check: &'static str,
+    ui: Ui,
+    steps: Vec<(Duration, Step<T>)>,
+    kept: T,
+    mut watch: impl FnMut(Moment, &mut Ui, &mut T) + 'static,
+) {
     let mut seen = Seen { check, failed: 0, kept };
     let mut steps = steps.into_iter();
     let mut next = Instant::now() + START;
     let mut waiting = steps.next();
-    run_watched(ui, "kui check".into(), WINDOW.into(), move |moment, ui, window| {
+    run_watched(ui, "kui check".into(), window.into(), move |moment, ui, window| {
         watch(moment, ui, &mut seen.kept);
         if !matches!(moment, Moment::Waiting) || Instant::now() < next {
             return;

@@ -1,5 +1,7 @@
 use std::{any::Any, cell::RefCell, collections::BTreeSet, marker::PhantomData, panic::Location, rc::Rc};
 
+use crate::toast::Toasts;
+
 pub(crate) type ScopeId = u64;
 
 struct Slot {
@@ -56,6 +58,13 @@ impl<T: 'static> State<T> {
             slot.value = value;
             Self { index, generation: slot.generation, marker: PhantomData }
         })
+    }
+
+    /// Makes one outside a component, with what [`release`] takes to end it.
+    #[track_caller]
+    pub(crate) fn owned(scope: ScopeId, value: T) -> (Self, Cell) {
+        let state = Self::new(scope, value);
+        (state, Cell { site: Location::caller(), nth: 0, index: state.index, handle: Box::new(state) })
     }
 
     fn take(self) -> Taken {
@@ -148,9 +157,15 @@ pub struct Cx {
     pub(crate) scope: ScopeId,
     pub(crate) cells: Vec<Cell>,
     pub(crate) seen: Vec<&'static Location<'static>>,
+    pub(crate) toasts: Toasts,
 }
 
 impl Cx {
+    /// Returns what shows short notices at the bottom of the window. A handler can keep it.
+    pub fn toasts(&self) -> Toasts {
+        self.toasts
+    }
+
     /// Returns this component's state for this line of code, creating it the first time.
     ///
     /// The line identifies the state, so a call may sit inside an `if`. Calls repeated in a loop are told apart by their order.
@@ -169,10 +184,10 @@ impl Cx {
     }
 }
 
-pub(crate) fn release(cells: Vec<Cell>) {
+pub(crate) fn release(cells: impl IntoIterator<Item = Cell>) {
     let values: Vec<_> = STORE.with_borrow_mut(|s| {
         cells
-            .iter()
+            .into_iter()
             .map(|c| {
                 let slot = &mut s.slots[c.index as usize];
                 slot.alive = false;

@@ -1,6 +1,6 @@
 # kui
 
-One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text in three weights, buttons, one-line text fields, checkboxes, switches, tabs, cards, themes, scrolling, long lists, layers, rows and columns that share out their space, and spring animation work on macOS and in the browser.
+One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text in three weights, buttons, one-line text fields, checkboxes, switches, tabs, cards, dialogs, dropdown menus, tooltips, toasts, themes, scrolling, long lists, layers, rows and columns that share out their space, and spring animation work on macOS and in the browser.
 
 ```rust
 use kui::prelude::*;
@@ -22,6 +22,7 @@ cargo run -p controls    # checkboxes, switches, tabs and cards, light and dark
 cargo run -p form        # Korean input and a dark theme
 cargo run -p list        # 10,000 rows, a menu and a dialog
 cargo run -p motion      # a switch, tabs, toasts and a dialog that move
+cargo run -p overlays    # a dialog, menus, tooltips and toasts, light and dark
 cargo web counter        # http://localhost:8933, and the same for the others
 ```
 

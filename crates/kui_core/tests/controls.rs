@@ -288,8 +288,9 @@ fn a_dragged_knob_follows_the_pointer_and_lands_on_the_nearer_side() {
 
 #[test]
 fn the_speed_of_a_drag_decides_where_it_lands_and_goes_on() {
-    let release = |steps: &[f32]| {
+    let release_with = |steps: &[f32], reduced: bool| {
         let (mut ui, _, heard) = held(switch, true);
+        ui.set_reduced_motion(reduced);
         let mut now = 0.0;
         let (x, y) = drag_knob(&mut ui, &mut now, steps);
         let before = knob_at(&mut ui, now);
@@ -298,8 +299,11 @@ fn the_speed_of_a_drag_decides_where_it_lands_and_goes_on() {
         let after = knob_at(&mut ui, now);
         (heard.borrow().clone(), after - before)
     };
-    let (thrown, _) = release(&[1.0, 2.0, 2.0, 2.0]);
-    assert_eq!(thrown, [true], "thrown from before the middle");
+    let release = |steps: &[f32]| release_with(steps, false);
+    for reduced in [false, true] {
+        let (thrown, _) = release_with(&[1.0, 2.0, 2.0, 2.0], reduced);
+        assert_eq!(thrown, [true], "thrown from before the middle, reduced motion: {reduced}");
+    }
     let still = [0.0; 20];
     let (_, fast) = release(&[&still[..], &[2.0, 4.0, 4.0]].concat());
     let (_, slow) = release(&[&still[..], &[10.0], &still[..]].concat());

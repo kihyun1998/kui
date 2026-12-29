@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{mem, rc::Rc};
 
 use crate::{
     scene::{Color, Rect},
@@ -8,6 +8,12 @@ use crate::{
 };
 
 const SAME_PLACE: f32 = 0.01;
+
+/// How far something is that starts at `from` of a way and ends at `to`, slow at both ends.
+pub(crate) fn eased(from: f32, to: f32, at: f32) -> f32 {
+    let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// A colour that moves without passing through black when one end is transparent.
 #[derive(Default)]
@@ -75,15 +81,17 @@ pub(crate) struct Animation {
     pub press: Spring,
     pub size: Glide<2>,
     pub opacity: Glide<1>,
-    /// Whether a toggle is on or an input has the keyboard, from 0 to 1.
+    /// Whether a toggle is on, or an input or something in a menu has the keyboard, from 0 to 1.
     pub on: Glide<1>,
-    /// Where the marker of a tab list starts, and how wide it is.
+    /// Where the marker of a tab list starts and how wide it is, or the top and the height of the highlight of a menu.
     pub marker: Glide<2>,
     /// The background of a container, or the colour of text.
     pub fill: Shade,
     pub outline: Shade,
     pub palette: Palette,
     presence: Spring,
+    /// Whether its first frame shows the start of its way in.
+    pub starts: bool,
     lag: [Spring; 2],
     in_surface: [f32; 2],
     in_container: Option<[f32; 2]>,
@@ -104,6 +112,11 @@ impl Animation {
 
     pub fn skip_way_in(&mut self) {
         self.presence.value = 1.0;
+    }
+
+    /// How much of its way in it has gone, from 0 to 1.
+    pub fn presence(&self) -> f32 {
+        self.presence.value.clamp(0.0, 1.0)
     }
 
     pub fn has_left(&self) -> bool {
@@ -127,10 +140,11 @@ impl Animation {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
+        let waits = mem::take(&mut self.starts) && dt.is_finite();
         self.lag.iter_mut().fold(false, |moving, s| moving | s.step(dt, Pace::Move, REST_PIXELS))
             | self.hover.step(dt, Pace::Move, REST_UNIT)
             | self.press.step(dt, Pace::Press, REST_UNIT)
-            | self.presence.step(dt, Pace::Opening, REST_UNIT)
+            | self.presence.step(if waits { 0.0 } else { dt }, Pace::Opening, REST_UNIT)
             | self.size.step(dt, REST_PIXELS)
             | self.opacity.step(dt, REST_UNIT)
             | self.on.step(dt, REST_UNIT)
@@ -199,6 +213,16 @@ impl Inside {
     }
 }
 
+/// A surface on its way from one box to another.
+#[derive(Clone, Copy)]
+pub(crate) struct Grown {
+    pub body: Rect,
+    pub radius: f32,
+    /// How much of what is inside it can be seen, and how far that is from its place.
+    pub inside: f32,
+    pub shift: [f32; 2],
+}
+
 #[derive(Clone)]
 pub(crate) struct Around {
     pub theme: Rc<Theme>,
@@ -207,6 +231,8 @@ pub(crate) struct Around {
     pub opacity: f32,
     pub shift: [f32; 2],
     pub slide: [f32; 2],
+    /// For the surface that comes next.
+    pub grown: Option<Grown>,
 }
 
 impl Around {

@@ -1,0 +1,173 @@
+use std::{any::TypeId, rc::Rc};
+
+use crate::{
+    scene::Color,
+    state::{Cx, State},
+    theme::{Paint, Token},
+    tick::Mark,
+    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Press, PressKind, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
+};
+
+const DIALOG_WIDTH: f32 = 360.0;
+/// The least and the most width of a menu, <https://github.com/kihyun1998/kui/issues/4>.
+const MENU_WIDTH: [f32; 2] = [190.0, 280.0];
+const MENU_PADDING: f32 = 5.0;
+const MENU_RADIUS: f32 = 14.0;
+const ITEM_PADDING: [f32; 2] = [11.0, 7.5];
+const ITEM_GAP: f32 = 16.0;
+const TICK: f32 = 15.0;
+const ARROW: f32 = 9.0;
+const ARROW_GAP: f32 = 8.0;
+
+/// A question or a notice in front of the rest of the window.
+pub struct Dialog {
+    title: String,
+    content: Element,
+    buttons: Vec<Element>,
+    on_dismiss: Option<Rc<dyn Fn()>>,
+}
+
+/// Asks something in front of the rest of the window, which waits until it is gone. `title` is also what a screen reader calls it.
+///
+/// It is there while the app writes it, as a [`layer`] is. It grows out of the button that was pressed for it and
+/// returns to it, and comes and goes in the middle when no button was. Plain text as `content` takes the second colour.
+pub fn dialog(title: impl Into<String>, content: impl View) -> Dialog {
+    let mut content = content.into_element();
+    if let Kind::Text(text) = &mut content.kind
+        && text.color == Token::Text.into()
+    {
+        text.color = Token::Secondary.into();
+    }
+    Dialog { title: title.into(), content, buttons: Vec::new(), on_dismiss: None }
+}
+
+impl Dialog {
+    /// The answers, from left to right. The first has the keyboard when the dialog opens, so write the safe one first.
+    pub fn buttons(mut self, buttons: impl Children) -> Self {
+        self.buttons.clear();
+        buttons.append_to(&mut self.buttons);
+        self
+    }
+
+    /// Runs on Escape and on a press outside, which then does nothing else. The app must take the dialog away.
+    pub fn on_dismiss(mut self, action: impl Fn() + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(action));
+        self
+    }
+}
+
+impl View for Dialog {
+    fn into_element(self) -> Element {
+        let title = text(self.title.clone()).size(18.0).weight(Weight::Semibold);
+        let words = column((title, self.content)).gap(6.0).stretch();
+        let surface = card((words, row(self.buttons).gap(8.0).align_main(Align::End))).padding(22.0).gap(20.0).stretch();
+        let mut layer = layer(self.title, surface).modal();
+        (layer.kind, layer.fit, layer.on_dismiss) = (LayerKind::Dialog, Some([DIALOG_WIDTH; 2]), self.on_dismiss);
+        layer.into_element()
+    }
+}
+
+/// One line of a [`menu`].
+pub struct MenuItem {
+    label: String,
+    chosen: Option<bool>,
+    shortcut: Option<String>,
+    on_choose: Option<Rc<dyn Fn()>>,
+}
+
+/// A line of a [`menu`] to choose.
+pub fn item(label: impl Into<String>) -> MenuItem {
+    MenuItem { label: label.into(), chosen: None, shortcut: None, on_choose: None }
+}
+
+impl MenuItem {
+    /// Tells whether it is the one chosen among the items that say so, and marks it if it is.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = Some(chosen);
+        self
+    }
+
+    /// Shows keys at the end of the line. The app must act on them itself.
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        self.shortcut = Some(keys.into());
+        self
+    }
+
+    /// Runs on a click, a tap, or Enter or Space, once the menu is closed.
+    pub fn on_choose(mut self, action: impl Fn() + 'static) -> Self {
+        self.on_choose = Some(Rc::new(action));
+        self
+    }
+
+    /// `marked` keeps room for the mark of the chosen item.
+    fn build(&self, marked: bool, open: State<bool>) -> Element {
+        let ink = if self.chosen == Some(true) { Token::AccentText } else { Token::Text };
+        let name = text(self.label.clone()).weight(Weight::Medium).color(ink).grow(1.0);
+        let shortcut = self.shortcut.clone().map(|keys| text(keys).color(Token::Secondary));
+        let paint: Paint = if self.chosen == Some(true) { ink.into() } else { Color::TRANSPARENT.into() };
+        let mark = marked.then(|| plain(Kind::Mark(Mark::Tick, TICK, paint)));
+        let action = self.on_choose.clone();
+        let choose = move || {
+            open.set(false);
+            action.iter().for_each(|action| action());
+        };
+        let mut line = row((name, shortcut, mark)).gap(ITEM_GAP).align_cross(Align::Center);
+        line.padding = ITEM_PADDING;
+        line.press = Some(Press { kind: PressKind::MenuItem { chosen: self.chosen }, hovered: (Token::Text.into(), 0.0), on_click: Some(Rc::new(choose)) });
+        line.into_element()
+    }
+}
+
+/// A button that opens a list of things to choose from.
+pub struct Menu {
+    label: String,
+    items: Vec<MenuItem>,
+    width: Option<f32>,
+    tooltip: Option<String>,
+}
+
+/// A button called `label` that opens `items` under it, or over it where there is more room. It keeps by itself whether it is open.
+///
+/// It is as wide as its widest item, from 190 to 280 unless it is given a [`width`](Menu::width), and a name that does
+/// not fit wraps. The arrows, Home and End move in it, Enter and Space choose, and Escape, Tab and a press outside
+/// close it. It scrolls when the window has no room for all of it.
+pub fn menu(label: impl Into<String>, items: impl IntoIterator<Item = MenuItem>) -> Menu {
+    Menu { label: label.into(), items: items.into_iter().collect(), width: None, tooltip: None }
+}
+
+impl Menu {
+    /// Explains its button in one line of text, for a pointer that rests on it and for the keyboard.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// The width of the open menu, where the window has room for it.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    fn build(&self, cx: &mut Cx) -> Element {
+        let open = cx.state(|| false);
+        let marked = self.items.iter().any(|item| item.chosen.is_some());
+        let mut rows = column(self.items.iter().map(|item| item.build(marked, open)).collect::<Vec<_>>()).stretch();
+        rows.highlight = true;
+        let surface = card(scroll(rows)).padding(MENU_PADDING).radius(MENU_RADIUS).stretch();
+        let mut menu = layer(self.label.clone(), surface).below().on_dismiss(move || open.set(false));
+        (menu.kind, menu.fit) = (LayerKind::Menu, Some(self.width.map_or(MENU_WIDTH, |width| [width; 2])));
+        let (ink, fill, hovered) = ButtonLook::Secondary.colors();
+        let toggle = move || open.update(|open| *open = !*open);
+        let press = Press { kind: PressKind::MenuButton { open: open.get() }, hovered, on_click: Some(Rc::new(toggle)) };
+        let label = text(self.label.clone()).weight(Weight::Medium).color(ink);
+        let button = pressable((label, plain(Kind::Mark(Mark::Arrow, ARROW, ink.into()))), fill, press).gap(ARROW_GAP);
+        let button = Element { tooltip: self.tooltip.clone(), ..button.into_element() };
+        column((button, open.get().then_some(menu))).into_element()
+    }
+}
+
+impl View for Menu {
+    fn into_element(self) -> Element {
+        plain(Kind::Component(TypeId::of::<Self>(), Rc::new(move |cx| self.build(cx))))
+    }
+}

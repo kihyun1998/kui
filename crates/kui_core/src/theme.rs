@@ -22,7 +22,11 @@ pub struct Theme {
     pub on_accent: Color,
     /// The accent as a colour for text.
     pub accent_text: Color,
+    /// The colour of danger for text.
     pub danger: Color,
+    /// What a dangerous button is filled with.
+    pub danger_fill: Color,
+    pub on_danger: Color,
     /// What shadows are made of, before their own transparency.
     pub shadow: Color,
     pub control_radius: f32,
@@ -48,6 +52,8 @@ impl Theme {
             on_accent: Color::WHITE,
             accent_text: Color::rgb(21, 96, 234),
             danger: Color::rgb(200, 30, 50),
+            danger_fill: Color::rgb(196, 43, 43),
+            on_danger: Color::WHITE,
             shadow: Color::rgb(0, 0, 0),
             control_radius: 11.0,
             panel_radius: 20.0,
@@ -76,7 +82,7 @@ impl Theme {
 }
 
 impl Theme {
-    pub(crate) const COLORS: usize = 15;
+    pub(crate) const COLORS: usize = 17;
 
     pub(crate) fn colors_mut(&mut self) -> [&mut Color; Self::COLORS] {
         let Self {
@@ -94,6 +100,8 @@ impl Theme {
             on_accent,
             accent_text,
             danger,
+            danger_fill,
+            on_danger,
             shadow,
             control_radius: _,
             panel_radius: _,
@@ -114,6 +122,8 @@ impl Theme {
             on_accent,
             accent_text,
             danger,
+            danger_fill,
+            on_danger,
             shadow,
         ]
     }
@@ -146,6 +156,8 @@ pub enum Token {
     OnAccent,
     AccentText,
     Danger,
+    DangerFill,
+    OnDanger,
 }
 
 /// A colour from the theme, which follows it when it changes, or a fixed one.
@@ -186,6 +198,8 @@ impl Paint {
                 Token::OnAccent => theme.on_accent,
                 Token::AccentText => theme.accent_text,
                 Token::Danger => theme.danger,
+                Token::DangerFill => theme.danger_fill,
+                Token::OnDanger => theme.on_danger,
             },
         }
     }
@@ -246,6 +260,8 @@ mod tests {
                 ("accent_text on background", t.accent_text, t.background),
                 ("accent_text on surface", t.accent_text, t.surface),
                 ("danger on surface", t.danger, t.surface),
+                ("on_danger on danger_fill", t.on_danger, t.danger_fill),
+                ("accent_text on well", t.accent_text, t.well),
             ] {
                 let ratio = contrast(a, b);
                 assert!(ratio >= 4.5, "{name}: {pair} is {ratio:.2}");

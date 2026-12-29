@@ -153,7 +153,7 @@ extern "C" fn kui_scrolled(id: f64, offset: f64) {
 /// Returns whether what has the keyboard used the key.
 #[unsafe(no_mangle)]
 extern "C" fn kui_key(key: u32) -> u32 {
-    let key = [Key::Left, Key::Right, Key::Home, Key::End][key as usize];
+    let key = [Key::Left, Key::Right, Key::Home, Key::End, Key::Up, Key::Down, Key::Tab][key as usize];
     with_ui(|p| u32::from(p.ui.press_key(key)))
 }
 
@@ -222,15 +222,20 @@ fn semantics_json(ui: &Ui) -> String {
             Role::Scroll => "scroll",
             Role::Layer => "layer",
             Role::Modal => "modal",
+            Role::Menu => "menu",
+            Role::MenuItem => "menuitem",
+            Role::Tooltip => "tooltip",
+            Role::Status => "status",
         };
         let comma = if i > 0 { "," } else { "" };
         let (r, id, inside) = (s.rect, s.id, s.container.unwrap_or(0));
         let (outer, offset) = containers.get(&inside).copied().unwrap_or_default();
         let (x, y) = (r.x - outer.x, f64::from(r.y - outer.y) + offset);
         let (inert, stop, content) = (u8::from(s.inert), u8::from(s.stop), s.scroll.content);
-        let (on, pair, weight) = (u8::from(s.on == Some(true)), s.pair.unwrap_or(0), s.weight.number());
-        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{stop},{content},{x:.2},{y:.2},{},{},{},{weight},{on},{pair}", r.w, r.h, s.font_size);
-        for text in [&s.label, &s.value, &s.placeholder] {
+        let [on, open] = [s.on, s.open].map(|told| told.map_or(-1, i8::from));
+        let (pair, tooltip, weight) = (s.pair.unwrap_or(0), s.tooltip.unwrap_or(0), s.weight.number());
+        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{stop},{content},{x:.2},{y:.2},{},{},{},{weight},{on},{open},{pair},{tooltip}", r.w, r.h, s.font_size);
+        for text in [&s.label, &s.value, &s.placeholder, &s.description] {
             out.push(',');
             push_json(&mut out, text);
         }

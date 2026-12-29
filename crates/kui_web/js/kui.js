@@ -15,6 +15,8 @@ out vec2 at_uv;
 flat out vec2 half_size;
 flat out vec4 fill;
 flat out vec4 kind;
+flat out vec4 cut;
+out vec2 place;
 void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   half_size = rect.zw * 0.5;
@@ -26,6 +28,8 @@ void main() {
   at_uv = uv.xy + (at - rect.xy) / max(rect.zw, vec2(1e-6)) * uv.zw;
   fill = color;
   kind = params;
+  cut = clip;
+  place = at;
 }`;
 const FRAGMENT = `#version 300 es
 precision highp float;
@@ -34,17 +38,26 @@ in vec2 at_uv;
 flat in vec2 half_size;
 flat in vec4 fill;
 flat in vec4 kind;
+flat in vec4 cut;
+in vec2 place;
 uniform sampler2D atlas;
 uniform float scale;
 out vec4 result;
+float to_edge(vec2 from_center, vec2 half_size, float radius) {
+  vec2 corner = abs(from_center) - half_size + radius;
+  return length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - radius;
+}
 void main() {
   float coverage;
   if (kind.z > 0.5) {
     coverage = texture(atlas, at_uv).r;
   } else {
-    vec2 corner = abs(from_center) - half_size + kind.x;
-    float distance = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - kind.x;
+    float distance = to_edge(from_center, half_size, kind.x);
     coverage = kind.y > 0.0 ? 1.0 - smoothstep(-kind.y, kind.y * 1.5, distance) : clamp(0.5 - distance * scale, 0.0, 1.0);
+  }
+  if (kind.w > 0.0) {
+    float outside = to_edge(place - (cut.xy + cut.zw) * 0.5, (cut.zw - cut.xy) * 0.5, kind.w);
+    coverage *= clamp(0.5 - outside * scale, 0.0, 1.0);
   }
   result = vec4(fill.rgb, 1) * fill.a * coverage;
 }`;
@@ -145,13 +158,19 @@ document.addEventListener('selectionchange', () => {
 });
 
 const elements = new Map();
-const TAGS = { scroll: 'div', layer: 'div', modal: 'div', tablist: 'div', tabpanel: 'div' };
-const CONTROLS = { checkbox: 'ariaChecked', switch: 'ariaChecked', tab: 'ariaSelected' };
+const TAGS = { scroll: 'div', layer: 'div', modal: 'div', menu: 'div', tablist: 'div', tabpanel: 'div' };
+const CONTROLS = { checkbox: 'ariaChecked', switch: 'ariaChecked', tab: 'ariaSelected', menuitem: 'ariaChecked' };
+const NOTES = { tooltip: 'div', status: 'div' };
+// Assistive technology announces what is added to a region that was there before.
+const notices = document.createElement('div');
+notices.setAttribute('role', 'status');
+notices.ariaAtomic = 'false';
+main.append(notices);
 const htmlId = (id) => `kui-${id}`;
 function create(id, kind) {
-  const element = document.createElement(TAGS[kind] ?? (CONTROLS[kind] ? 'button' : kind));
+  const element = document.createElement(TAGS[kind] ?? NOTES[kind] ?? (CONTROLS[kind] ? 'button' : kind));
   element.dataset.id = id;
-  if (CONTROLS[kind] || kind === 'tablist' || kind === 'tabpanel') {
+  if (CONTROLS[kind] || kind === 'tablist' || kind === 'tabpanel' || kind === 'menu' || kind === 'tooltip') {
     element.id = htmlId(id);
     element.setAttribute('role', kind);
   }
@@ -161,6 +180,10 @@ function create(id, kind) {
     element.ariaModal = 'true';
   }
   if (kind === 'layer') element.setAttribute('role', 'group');
+  if (kind === 'status') {
+    element.className = 'toast';
+    element.append(document.createElement('span'));
+  }
   if (kind === 'scroll') {
     element.className = 'scroll';
     element.append(document.createElement('i'));
@@ -182,16 +205,24 @@ function describe(items) {
     elements.delete(id);
   }
   const filled = new Map();
-  for (const [id, kind, container, inert, stop, content, x, y, w, h, fontSize, weight, on, pair, label, value, placeholder] of items) {
+  for (const [id, kind, container, inert, stop, content, x, y, w, h, fontSize, weight, on, open, pair, tooltip, label, value, placeholder, description] of items) {
     let element = elements.get(id);
     if (!element) elements.set(id, element = create(id, kind));
     if (kind === 'input') {
       element.placeholder = placeholder;
       if (element.value !== value && composing?.input !== element) element.value = value;
     }
-    if (CONTROLS[kind]) element[CONTROLS[kind]] = on === 1;
+    if (kind === 'menuitem') element.setAttribute('role', on < 0 ? 'menuitem' : 'menuitemradio');
+    if (CONTROLS[kind]) element[CONTROLS[kind]] = on < 0 ? null : on === 1;
+    if (kind === 'button' || kind === 'menuitem' || kind === 'tab') element.tabIndex = stop === 1 ? 0 : -1;
+    if (open >= 0) {
+      element.ariaHasPopup = 'menu';
+      element.ariaExpanded = open === 1;
+    }
+    if (element.ariaDescription !== (description || null)) element.ariaDescription = description || null;
+    if (tooltip) element.setAttribute('aria-describedby', htmlId(tooltip));
+    else element.removeAttribute('aria-describedby');
     if (kind === 'tab') {
-      element.tabIndex = stop === 1 ? 0 : -1;
       if (pair) element.setAttribute('aria-controls', htmlId(pair));
       else element.removeAttribute('aria-controls');
     }
@@ -201,16 +232,17 @@ function describe(items) {
       else element.removeAttribute('tabindex');
     } else if (TAGS[kind] || kind === 'input') {
       if (label) element.ariaLabel = label;
-    } else if (element.textContent !== label) {
-      element.textContent = label;
+    } else {
+      const words = kind === 'status' ? element.firstChild : element;
+      if (words.textContent !== label) words.textContent = label;
     }
     if (kind === 'scroll') element.firstChild.style.height = `${content}px`;
     element.inert = inert === 1;
     const line = fontSize ? `font-size:${fontSize}px;font-weight:${weight};line-height:1.5;` : '';
     const style = `left:${x}px;top:${y}px;width:${kind === 'span' ? Math.ceil(w) : w}px;height:${h}px;${line}`;
     if (element.placed !== style) element.style.cssText = element.placed = style;
-    const parent = elements.get(container) ?? main;
-    const at = filled.get(parent) ?? (parent.className === 'scroll' ? 1 : 0);
+    const parent = kind === 'status' ? notices : elements.get(container) ?? main;
+    const at = filled.get(parent) ?? (parent.className ? 1 : 0);
     filled.set(parent, at + 1);
     if (parent.children[at] !== element) parent.insertBefore(element, parent.children[at] ?? null);
   }
@@ -286,7 +318,9 @@ addEventListener('pointermove', (event) => {
   event.target.setPointerCapture?.(event.pointerId);
 });
 addEventListener('pointerdown', (event) => { press = event.button === 0 ? pointer(1)(event) : 0; });
-addEventListener('mousedown', (event) => { if (press & (USED_UP | DRAGS)) event.preventDefault(); });
+addEventListener('mousedown', (event) => {
+  if (press & (USED_UP | DRAGS) || event.target.closest?.('[role=menu], .toast')) event.preventDefault();
+});
 addEventListener('click', (event) => {
   if (!(press & (USED_UP | DRAGS)) || event.detail === 0) return;
   event.preventDefault();
@@ -310,11 +344,12 @@ main.addEventListener('click', (event) => {
   app.kui_activate(Number(button.dataset.id));
   schedule();
 });
-const KEYS = { ArrowLeft: 0, ArrowRight: 1, Home: 2, End: 3 };
+const KEYS = { ArrowLeft: 0, ArrowRight: 1, Home: 2, End: 3, ArrowUp: 4, ArrowDown: 5, Tab: 6 };
 main.addEventListener('keydown', (event) => {
   const role = event.target.getAttribute('role');
   if (event.key === 'Enter' && (role === 'checkbox' || (event.repeat && event.target.matches('button')))) event.preventDefault();
-  if (role !== 'tab' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (!event.target.matches('[role=tab], [role^=menuitem], [aria-haspopup]')) return;
+  if (event.ctrlKey || event.altKey || event.metaKey || (event.shiftKey && event.key !== 'Tab')) return;
   if (!(event.key in KEYS) || !app.kui_key(KEYS[event.key])) return;
   event.preventDefault();
   schedule();
@@ -324,8 +359,15 @@ const setFocus = (id, ring) => queueMicrotask(() => {
   app.kui_focus(id, ring);
   schedule();
 });
-main.addEventListener('focusin', ({ target }) => setFocus(Number(target.dataset.id), target.matches(':focus-visible:not(input)') ? 1 : 0));
-main.addEventListener('focusout', () => setFocus(0, 0));
+// An input matches :focus-visible after a click as well.
+let byKeyboard = false;
+addEventListener('keydown', () => { byKeyboard = true; }, true);
+addEventListener('pointerdown', () => { byKeyboard = false; }, true);
+const showsFocus = (target) => target.matches('input') ? byKeyboard : target.matches(':focus-visible');
+main.addEventListener('focusin', ({ target }) => setFocus(Number(target.dataset.id), showsFocus(target) ? 1 : 0));
+main.addEventListener('focusout', ({ relatedTarget }) => {
+  if (!main.contains(relatedTarget)) setFocus(0, 0);
+});
 const setActive = (active) => () => {
   app.kui_active(active);
   schedule();

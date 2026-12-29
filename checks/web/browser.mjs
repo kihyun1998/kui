@@ -135,15 +135,16 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         await sleep(ms);
         return run('window.frames_');
       },
+      resize: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false }),
       async shot(name) {
         const { data } = await send('Page.captureScreenshot');
         fs.writeFileSync(path.join(shots, `${example}-${name}.png`), Buffer.from(data, 'base64'));
       },
     };
     for (const domain of ['Runtime', 'Log', 'Page', 'Performance']) await send(`${domain}.enable`);
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
+    await page.resize(width, height);
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
-    for (let i = 0; i < 100 && !(await run(`!!document.querySelector('main > *')`)); i++) await sleep(100);
+    for (let i = 0; i < 100 && !(await run(`!!document.querySelector('main [data-id]')`)); i++) await sleep(100);
     await sleep(500);
     await body(page);
     ok('no errors in the console', errors, []);

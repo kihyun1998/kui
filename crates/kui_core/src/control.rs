@@ -36,7 +36,7 @@ pub(crate) struct Grip {
 impl Grip {
     const SLACK: f32 = 4.0;
 
-    fn new(x: f32, start: f32, per_pixel: f32, within: [f32; 2]) -> Self {
+    pub fn new(x: f32, start: f32, per_pixel: f32, within: [f32; 2]) -> Self {
         Self { pressed_at: x, start, per_pixel, within, at: None }
     }
 

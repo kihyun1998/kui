@@ -4,7 +4,7 @@ kui is a free, open source Rust UI framework with a component library in the spi
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
 2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go. Left: desktop accessibility.
-3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list. Left: Dialog, Dropdown menu, Tooltip, Toast.
+3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list, Dialog, Dropdown menu, Tooltip, Toast.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
 Mobile and embedded Linux come after the first release.
@@ -18,7 +18,10 @@ Mobile and embedded Linux come after the first release.
 - Text fields have no undo, no double-click selection and no right-click menu on the desktop.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
 - Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find and screen readers only reach the rows in view.
-- Tooltips need a hover event, which apps cannot get yet.
+- A tooltip is one line of text and is cut where it is wider than the window. Only what takes the keyboard can have one.
+- A menu has no groups, no submenus and no typing of a letter to go to an item. The shortcut in an item is only shown: the app must act on the keys itself.
+- A toast has one place, one time and at most one action.
+- The fonts of the examples have no `⌘`, `⌥`, `⇧` or `⌫`, so the shortcuts in the `overlays` example are written as `Ctrl+N`.
 - Animation covers opacity, position, size and colours. Its three speeds, for a press, a move and an opening, cannot be tuned.
 - No control can be disabled, and a checkbox cannot be partly on.
 - A tab set does not wrap or scroll its names, so they can be wider than the window.

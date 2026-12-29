@@ -2,7 +2,7 @@ import { check, sleep } from './browser.mjs';
 
 await check('counter', { width: 480, height: 360 }, async (page) => {
   const { run, ok, button } = page;
-  const texts = () => run(`[...document.querySelectorAll('main > *')].map((e) => e.textContent)`);
+  const texts = () => run(`[...document.querySelectorAll('main > [data-id]')].map((e) => e.textContent)`);
   ok('first screen', await texts(), ['0회', '버튼을 눌러 보세요', '증가', '감소', '처음으로']);
   ok('title', await run('document.title'), 'kui 카운터');
   for (let i = 0; i < 3; i++) await page.press(button('증가'));

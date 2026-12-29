@@ -5,7 +5,7 @@ use skrifa::{DrawMemory, GlyphId, ScalerFont, Tag, font::glyph::outline::PathSin
 
 use crate::{
     scene::{ATLAS_SIZE, DirtyRows},
-    tick,
+    tick::Mark,
     view::{LINE_HEIGHT, Weight},
 };
 
@@ -63,7 +63,7 @@ struct Face {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum CellKey {
     Glyph { face: usize, glyph: u32, size_bits: u32, phase: u8 },
-    Tick { unit_bits: u32 },
+    Mark { mark: Mark, unit_bits: u32 },
 }
 
 type RunKey = (u32, Weight, String);
@@ -221,9 +221,9 @@ impl Text {
         })
     }
 
-    /// The check mark, with `unit` pixels for each unit of its box. It hangs from the top left corner of the box.
-    pub fn tick(&mut self, unit: f32) -> Cell {
-        self.cached(CellKey::Tick { unit_bits: unit.to_bits() }, 0.0, |_| tick::outline(unit))
+    /// A mark, with `unit` pixels for each unit of its box. It hangs from the top left corner of the box.
+    pub fn mark(&mut self, mark: Mark, unit: f32) -> Cell {
+        self.cached(CellKey::Mark { mark, unit_bits: unit.to_bits() }, 0.0, |_| mark.outline(unit))
     }
 
     fn cached(&mut self, key: CellKey, dx: f32, outline: impl FnOnce(&Self) -> Vec<[f32; 4]>) -> Cell {

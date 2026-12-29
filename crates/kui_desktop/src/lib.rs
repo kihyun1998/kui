@@ -258,7 +258,7 @@ impl ApplicationHandler<Event> for Runner {
                 let extend = self.modifiers.shift_key();
                 self.selecting = self.change(|ui| ui.place_caret(x, y, extend));
                 if !self.selecting {
-                    self.change(|ui| ui.set_focus(None, false));
+                    self.change(|ui| ui.blur_at(x, y));
                     self.ui.pointer_pressed(x, y);
                 }
             }

@@ -49,6 +49,8 @@ fn read(key: &Key, physical: PhysicalKey, text: Option<&str>, modifiers: Modifie
             Key::Named(NamedKey::Space) => press(kui_core::Key::Space),
             Key::Named(NamedKey::ArrowLeft) if modifiers.is_empty() => press(kui_core::Key::Left),
             Key::Named(NamedKey::ArrowRight) if modifiers.is_empty() => press(kui_core::Key::Right),
+            Key::Named(NamedKey::ArrowUp) if modifiers.is_empty() => Command::Press { key: kui_core::Key::Up, or: Some(ScrollStep::Lines(-1.0)) },
+            Key::Named(NamedKey::ArrowDown) if modifiers.is_empty() => Command::Press { key: kui_core::Key::Down, or: Some(ScrollStep::Lines(1.0)) },
             Key::Named(NamedKey::ArrowUp) => Command::Scroll(ScrollStep::Lines(-1.0)),
             Key::Named(NamedKey::ArrowDown) => Command::Scroll(ScrollStep::Lines(1.0)),
             Key::Named(NamedKey::Home) => Command::Press { key: kui_core::Key::Home, or: Some(ScrollStep::Start) },
@@ -159,19 +161,21 @@ mod tests {
     }
 
     #[test]
-    fn keys_go_to_the_control_first_and_only_home_and_end_scroll_otherwise() {
+    fn keys_go_to_the_control_first_and_those_up_and_down_scroll_otherwise() {
         let pressed = |key, modifiers| read(&Key::Named(key), PhysicalKey::Code(KeyCode::F1), None, modifiers, false);
         let none = ModifiersState::empty();
         for (named, key, or) in [
             (NamedKey::Enter, kui_core::Key::Enter, None),
             (NamedKey::ArrowLeft, kui_core::Key::Left, None),
             (NamedKey::ArrowRight, kui_core::Key::Right, None),
+            (NamedKey::ArrowUp, kui_core::Key::Up, Some(ScrollStep::Lines(-1.0))),
+            (NamedKey::ArrowDown, kui_core::Key::Down, Some(ScrollStep::Lines(1.0))),
             (NamedKey::Home, kui_core::Key::Home, Some(ScrollStep::Start)),
             (NamedKey::End, kui_core::Key::End, Some(ScrollStep::End)),
         ] {
             assert_eq!(pressed(named, none), Some(Command::Press { key, or }));
         }
         assert_eq!(pressed(NamedKey::ArrowLeft, SHORTCUT), None, "a shortcut of the window or the system");
-        assert_eq!(pressed(NamedKey::ArrowDown, none), Some(Command::Scroll(ScrollStep::Lines(1.0))));
+        assert_eq!(pressed(NamedKey::ArrowDown, SHORTCUT), Some(Command::Scroll(ScrollStep::Lines(1.0))));
     }
 }

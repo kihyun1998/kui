@@ -81,10 +81,10 @@ impl Scroller {
     }
 
     /// Moves so that `top..bottom` of the content is in view.
-    pub fn reveal(&mut self, top: f64, bottom: f64) {
+    pub fn reveal(&mut self, top: f64, bottom: f64, smooth: bool) {
         const ROOM: f64 = 8.0;
         let highest = (bottom + ROOM - self.view).min(top - ROOM);
-        self.to(self.target.min(top - ROOM).max(highest), true);
+        self.to(self.target.min(top - ROOM).max(highest), smooth);
     }
 
     /// Advances a smooth move and reports whether it goes on.

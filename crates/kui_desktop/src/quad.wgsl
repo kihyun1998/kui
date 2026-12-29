@@ -16,6 +16,8 @@ struct Out {
     @location(2) @interpolate(flat) half_size: vec2f,
     @location(3) @interpolate(flat) color: vec4f,
     @location(4) @interpolate(flat) params: vec4f,
+    @location(5) @interpolate(flat) clip: vec4f,
+    @location(6) place: vec2f,
 }
 
 @vertex
@@ -32,16 +34,21 @@ fn vertex(@builtin(vertex_index) index: u32, in: In) -> Out {
     out.half_size = half_size;
     out.color = in.color;
     out.params = in.params;
+    out.clip = in.clip;
+    out.place = at;
     return out;
+}
+
+fn to_edge(from_center: vec2f, half_size: vec2f, radius: f32) -> f32 {
+    let corner = abs(from_center) - half_size + radius;
+    return length(max(corner, vec2f(0.0))) + min(max(corner.x, corner.y), 0.0) - radius;
 }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4f {
     let texel = vec2i(in.uv * vec2f(textureDimensions(atlas)));
-    let radius = in.params.x;
     let softness = in.params.y;
-    let corner = abs(in.from_center) - in.half_size + radius;
-    let distance = length(max(corner, vec2f(0.0))) + min(max(corner.x, corner.y), 0.0) - radius;
+    let distance = to_edge(in.from_center, in.half_size, in.params.x);
     var coverage: f32;
     if in.params.z > 0.5 {
         coverage = textureLoad(atlas, texel, 0).r;
@@ -49,6 +56,10 @@ fn fragment(in: Out) -> @location(0) vec4f {
         coverage = 1.0 - smoothstep(-softness, softness * 1.5, distance);
     } else {
         coverage = clamp(0.5 - distance * view.scale, 0.0, 1.0);
+    }
+    if in.params.w > 0.0 {
+        let outside = to_edge(in.place - (in.clip.xy + in.clip.zw) * 0.5, (in.clip.zw - in.clip.xy) * 0.5, in.params.w);
+        coverage *= clamp(0.5 - outside * view.scale, 0.0, 1.0);
     }
     return vec4f(in.color.rgb, 1.0) * in.color.a * coverage;
 }

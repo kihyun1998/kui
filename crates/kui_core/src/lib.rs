@@ -4,6 +4,7 @@ mod brush;
 mod control;
 mod edit;
 mod motion;
+mod overlay;
 mod scene;
 mod scroll;
 mod spring;
@@ -11,14 +12,18 @@ mod state;
 mod text;
 mod theme;
 mod tick;
+mod toast;
+mod tooltip;
 mod ui;
 mod view;
 
 pub use edit::{Boundary, Edit};
+pub use overlay::{Dialog, Menu, MenuItem, dialog, item, menu};
 pub use scene::{ATLAS_SIZE, Backend, Color, DirtyRows, Frame, Quad, Rect};
 pub use scroll::{ScrollState, ScrollStep};
 pub use state::{Cx, State, on_wake};
 pub use theme::{Paint, Radius, Theme, Token};
+pub use toast::{Toast, Toasts, toast};
 pub use ui::{Cursor, Editing, Key, NodeId, Role, Semantics, Ui};
 pub use view::{
     Align, Button, Children, Component, Element, Flex, Input, Layer, List, Motion, Scroll, Tabs, Text, Toggle, View, Weight, button, card, checkbox, column, component, input,

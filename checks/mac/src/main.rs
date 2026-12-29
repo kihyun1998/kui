@@ -15,11 +15,17 @@ mod example_list;
 #[path = "../../../examples/motion/src/main.rs"]
 mod example_motion;
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../../examples/overlays/src/main.rs"]
+mod example_overlays;
+#[cfg(target_os = "macos")]
 mod hand;
 #[cfg(target_os = "macos")]
 mod list;
 #[cfg(target_os = "macos")]
 mod motion;
+#[cfg(target_os = "macos")]
+mod overlays;
 #[cfg(target_os = "macos")]
 mod script;
 #[cfg(target_os = "macos")]
@@ -31,9 +37,10 @@ fn main() {
         Some("controls") => controls::run(),
         Some("list") => list::run(),
         Some("motion") => motion::run(),
+        Some("overlays") => overlays::run(),
         Some("scroll") => scroll::run(),
         _ => {
-            eprintln!("usage: cargo check-mac <controls|list|motion|scroll>");
+            eprintln!("usage: cargo check-mac <controls|list|motion|overlays|scroll>");
             std::process::exit(2);
         }
     }
