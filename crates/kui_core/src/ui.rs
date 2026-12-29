@@ -57,6 +57,8 @@ pub struct Semantics {
     pub container: Option<NodeId>,
     /// Whether a modal layer keeps the pointer and the keyboard away from it.
     pub inert: bool,
+    /// Whether Tab stops at it, unless it is `inert`.
+    pub stop: bool,
     /// For [`Role::Scroll`] only.
     pub scroll: ScrollState,
 }
@@ -106,6 +108,7 @@ impl Semantics {
             pair: None,
             container: None,
             inert: false,
+            stop: false,
             scroll: ScrollState::default(),
         }
     }
@@ -147,20 +150,27 @@ impl Node {
         [self.rect.x, self.rect.y] = spot.at;
         self.animation.size.to([self.rect.w, self.rect.h], moves);
         self.animation.opacity.to([self.look.opacity], spot.animate);
-        match &self.content {
-            Content::Text { view, .. } => self.animation.fill.to(view.color.color(&spot.theme), spot.animate),
+        let recolors = spot.animate || spot.recolors;
+        match &mut self.content {
+            Content::Text { view, .. } => self.animation.fill.to(view.color.color(&spot.theme), recolors),
             Content::Flex(flex) => {
-                self.animation.fill.to(flex.background.color(&spot.theme), spot.animate);
-                self.animation.outline.to(flex.border.map_or(Color::TRANSPARENT, |b| b.color(&spot.theme)), spot.animate);
+                self.animation.fill.to(flex.background.color(&spot.theme), recolors);
+                self.animation.outline.to(flex.border.map_or(Color::TRANSPARENT, |b| b.color(&spot.theme)), recolors);
             }
             Content::Toggle { on, .. } => self.animation.on.to([f32::from(u8::from(*on))], true),
-            Content::TabList { view, row } => {
-                if let Some(marker) = row.marker_on(view.chosen) {
-                    self.animation.marker.to(marker, true);
+            Content::TabList { view, row, names_went } => {
+                if let Some(to) = row.marker_on(view.chosen) {
+                    let marker = &mut self.animation.marker;
+                    let is_new = marker.target() != Some(to);
+                    if is_new && (*names_went || !row.reaches(marker.drawn()[0])) { marker.jump(to) } else { marker.to(to, true) }
                 }
+                *names_went = false;
             }
             Content::Themed(theme) => spot.theme = theme.clone(),
             _ => {}
+        }
+        if is_control(self) {
+            self.animation.palette.to(&spot.theme, recolors);
         }
         spot
     }
@@ -198,6 +208,8 @@ enum Content {
     TabList {
         view: view::TabList,
         row: TabRow,
+        /// Whether it has fewer names than when it was last placed.
+        names_went: bool,
     },
     Tab,
     TabPanel(String),
@@ -268,6 +280,8 @@ const INPUT_WIDTH: f32 = 280.0;
 const INPUT_FONT: Style = Style { size: FONT_SIZE, weight: Weight::Regular };
 const INPUT_HEIGHT: f32 = 40.0;
 const INPUT_PADDING: f32 = 12.0;
+/// How round the mark around a tab panel with the keyboard is, before the space between them.
+const PANEL_RADIUS: f32 = 2.0;
 /// How much of its size a button loses while it is pressed.
 const PRESSED_IN: f32 = 0.03;
 const CARET_WIDTH: f32 = 2.0;
@@ -515,7 +529,7 @@ impl Ui {
             Kind::Toggle(view) => (Content::Toggle { on: view.on, view, lines: Vec::new() }, Vec::new(), false),
             Kind::TabList(view) => {
                 let tabs = view.children();
-                (Content::TabList { view, row: TabRow::default() }, tabs, false)
+                (Content::TabList { view, row: TabRow::default(), names_went: false }, tabs, false)
             }
             Kind::Tab => (Content::Tab, Vec::new(), false),
             Kind::TabPanel(name, child) => (Content::TabPanel(name), vec![*child], false),
@@ -693,7 +707,8 @@ impl Ui {
                 }
                 *view = new;
             }
-            (Content::TabList { view, .. }, Kind::TabList(new)) => {
+            (Content::TabList { view, names_went, .. }, Kind::TabList(new)) => {
+                *names_went |= new.names.len() < view.names.len();
                 self.focus_moved |= self.focused == Some(id) && new.chosen != view.chosen;
                 if new.names.len() != view.names.len() && self.grip.take_if(|(held, _)| *held == id).is_some() {
                     node.animation.marker.let_go();
@@ -906,7 +921,7 @@ impl Ui {
                 (*lines, size) = self.text.block(&view.label, LABEL, view.kind.room_for_label(max_w));
                 room.fit(view.kind.size_around(size))
             }
-            Content::TabList { view, row } => {
+            Content::TabList { view, row, .. } => {
                 *row = TabRow::new(view.names.iter().map(|name| self.text.run(name, LABEL).width));
                 let size = row.size();
                 let tabs: Vec<_> = node.children.iter().enumerate().map(|(i, tab)| (*tab, row.tab_size(i))).collect();
@@ -1005,10 +1020,13 @@ impl Ui {
         let sizes: Vec<_> = children.iter().map(|c| [self.nodes[c].rect.w, self.nodes[c].rect.h]).collect();
         let used = sizes.iter().map(|s| s[main]).sum::<f32>() + gap * children.len().saturating_sub(1) as f32;
         let mut at = padding[main] + offset(align[0], room[main] - used);
+        let button = is_button(&self.nodes[&id]);
         for (child, size) in children.into_iter().zip(sizes) {
             let mut to = [at; 2];
             to[cross] = padding[cross] + offset(align[1], room[cross] - size[cross]);
-            self.place(child, inside.to(to[0], f64::from(to[1])));
+            let mut spot = inside.to(to[0], f64::from(to[1]));
+            spot.recolors = inside.spot.animate && (button || matches!(self.nodes[&child].content, Content::TabList { .. }));
+            self.place(child, spot);
             at += gap + size[main];
         }
         floating.into_iter().for_each(|c| self.place(c, inside.to(0.0, 0.0)));
@@ -1139,14 +1157,16 @@ impl Ui {
             return;
         }
         self.scene.opacity = inner.opacity;
-        let theme = &inner.theme;
+        let theme = &node.animation.palette.drawn(&inner.theme);
         let rect = node.animation.drawn_rect(node.rect, inner.shift);
         let (hover, press) = (node.animation.hover.value, node.animation.press.value);
         let ringed = self.focused == Some(id) && self.focus_ring;
         let (mut clip, mut ground) = (None, inner.ground);
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         match &node.content {
-            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab | Content::TabPanel(_) => {}
+            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab => {}
+            Content::TabPanel(_) if ringed => brush.scene.ring(brush.snap(rect), PANEL_RADIUS, theme.accent, ground),
+            Content::TabPanel(_) => {}
             Content::Scroll { .. } | Content::List { .. } => clip = Some(brush.scene.narrow(brush.snap(rect))),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
@@ -1163,7 +1183,7 @@ impl Ui {
                 let feel = Feel { on: node.animation.on.drawn()[0], hover, press, ringed };
                 paint_toggle(&mut brush, view, lines, rect, feel, theme, ground);
             }
-            Content::TabList { view, row } => {
+            Content::TabList { view, row, .. } => {
                 paint_tabs(&mut brush, view, row, rect, node.animation.marker.drawn(), ringed, theme);
             }
             Content::Input { .. } => self.paint_input(id, rect, theme),
@@ -1423,7 +1443,7 @@ impl Ui {
             if hidden {
                 return None;
             }
-            node.children.iter().rev().find_map(|c| find(ui, *c, x, y)).or_else(|| (is_focusable(node) && node.rect.contains(x, y)).then_some(id))
+            node.children.iter().rev().find_map(|c| find(ui, *c, x, y)).or_else(|| (takes_clicks(node) && node.rect.contains(x, y)).then_some(id))
         }
         match self.surface_at(x, y)? {
             root if root == self.root => find(self, root, x, y),
@@ -1598,6 +1618,7 @@ impl Ui {
                 to.inspect(|i| self.choose(id, *i)).is_some()
             }
             (Content::Toggle { view, .. }, Key::Enter) if view.kind == ToggleKind::Checkbox => false,
+            (Content::TabPanel(_), _) => false,
             (_, Key::Enter | Key::Space) => {
                 self.activate(id);
                 true
@@ -1615,8 +1636,8 @@ impl Ui {
     ///
     /// A tab that is not chosen gives it to the one that is, and [`take_focus_move`](Self::take_focus_move) tells so.
     pub fn set_focus(&mut self, asked: Option<NodeId>, ring: bool) {
-        let takes = |node: &Node| is_focusable(node) || matches!(node.content, Content::TabList { .. });
-        let id = asked.filter(|id| self.live(*id).is_some_and(takes)).map(|id| self.tab_list(id).unwrap_or(id));
+        let id = asked.filter(|id| self.live(*id).is_some()).map(|id| self.tab_list(id).unwrap_or(id));
+        let id = id.filter(|id| self.stop_of(*id).is_some());
         self.focus_moved |= id.and_then(|id| self.chosen_tab(id)).is_some_and(|tab| asked != Some(tab));
         if id != self.focused {
             self.finish_composing();
@@ -1760,13 +1781,25 @@ impl Ui {
         }
     }
 
+    /// Where Tab stops, with what has the keyboard, which can be a panel that is no stop any more.
     fn stops(&self) -> Vec<NodeId> {
-        let stops = |s: &Semantics| match s.role {
-            Role::Button | Role::Input | Role::Checkbox | Role::Switch => true,
-            Role::Tab => s.on == Some(true),
-            _ => false,
-        };
-        self.semantics().into_iter().filter(|s| !s.inert && stops(s)).map(|s| s.id).collect()
+        let focused = self.focused();
+        self.semantics().into_iter().filter(|s| !s.inert && (s.stop || Some(s.id) == focused)).map(|s| s.id).collect()
+    }
+
+    /// What Tab stops at for a view: itself, the chosen tab of a list, or nothing.
+    fn stop_of(&self, id: NodeId) -> Option<NodeId> {
+        let node = &self.nodes[&id];
+        match node.content {
+            Content::TabList { .. } => self.chosen_tab(id),
+            Content::TabPanel(_) => (!node.children.iter().any(|c| self.has_stop(*c))).then_some(id),
+            _ => is_control(node).then_some(id),
+        }
+    }
+
+    fn has_stop(&self, id: NodeId) -> bool {
+        let node = &self.nodes[&id];
+        !matches!(node.content, Content::Layer(_)) && (self.stop_of(id).is_some() || node.children.iter().any(|c| self.has_stop(*c)))
     }
 
     /// Lists what is on screen for assistive technology, as of the last frame.
@@ -1782,6 +1815,10 @@ impl Ui {
             }
             out.push(Semantics::new(*id, role, layer.label.clone(), rect));
             node.children.iter().for_each(|c| self.describe(*c, Some(*id), &mut out));
+        }
+        let mut stops = out.iter().filter_map(|s| self.stop_of(s.id)).collect::<Vec<_>>().into_iter().peekable();
+        for s in &mut out {
+            s.stop = stops.next_if_eq(&s.id).is_some();
         }
         out
     }
@@ -1864,6 +1901,15 @@ fn is_button(node: &Node) -> bool {
     matches!(&node.content, Content::Flex(Flex { press: Some(_), .. }))
 }
 
-fn is_focusable(node: &Node) -> bool {
-    is_button(node) || matches!(node.content, Content::Input { .. } | Content::Toggle { .. } | Content::Tab)
+/// Whether it takes the keyboard. A tab list does so for its tabs.
+fn is_control(node: &Node) -> bool {
+    is_button(node) || matches!(node.content, Content::Input { .. } | Content::Toggle { .. } | Content::TabList { .. })
+}
+
+fn takes_clicks(node: &Node) -> bool {
+    match node.content {
+        Content::Tab => true,
+        Content::TabList { .. } => false,
+        _ => is_control(node),
+    }
 }

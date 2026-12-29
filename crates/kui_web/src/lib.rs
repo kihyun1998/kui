@@ -227,9 +227,9 @@ fn semantics_json(ui: &Ui) -> String {
         let (r, id, inside) = (s.rect, s.id, s.container.unwrap_or(0));
         let (outer, offset) = containers.get(&inside).copied().unwrap_or_default();
         let (x, y) = (r.x - outer.x, f64::from(r.y - outer.y) + offset);
-        let (inert, content) = (u8::from(s.inert), s.scroll.content);
+        let (inert, stop, content) = (u8::from(s.inert), u8::from(s.stop), s.scroll.content);
         let (on, pair, weight) = (u8::from(s.on == Some(true)), s.pair.unwrap_or(0), s.weight.number());
-        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{content},{x:.2},{y:.2},{},{},{},{weight},{on},{pair}", r.w, r.h, s.font_size);
+        let _ = write!(out, "{comma}[{id},\"{tag}\",{inside},{inert},{stop},{content},{x:.2},{y:.2},{},{},{},{weight},{on},{pair}", r.w, r.h, s.font_size);
         for text in [&s.label, &s.value, &s.placeholder] {
             out.push(',');
             push_json(&mut out, text);

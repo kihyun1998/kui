@@ -1,6 +1,7 @@
 use crate::{
     scene::{ATLAS_SIZE, Color, Rect, Scene},
-    text::{Cell, PHASES, Style, TICK_BOX, Text, tick_end},
+    text::{Cell, PHASES, Style, Text},
+    tick,
 };
 
 const BASELINE: f32 = 0.36;
@@ -28,8 +29,8 @@ impl Brush<'_> {
 
     /// Draws the first part of a check mark, `share` of its length, into a square box.
     pub fn tick(&mut self, r: Rect, share: f32, ink: Color) {
-        let unit = r.w / TICK_BOX;
-        let clip = self.scene.narrow(Rect { w: tick_end(share) * unit, ..r });
+        let unit = r.w / tick::BOX;
+        let clip = self.scene.narrow(Rect { w: tick::end(share) * unit, ..r });
         let cell = self.text.tick(unit * self.scale);
         self.cell(cell, r.x * self.scale, r.y * self.scale, ink);
         self.scene.clip = clip;

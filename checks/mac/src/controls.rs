@@ -125,6 +125,10 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     }
     then(LONG, Box::new(|h, s| {
         s.ok("End goes to the last", chosen(h, "하루"));
+        h.key(TAB);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("Tab goes on to a panel with only text", h.focused().is_some_and(|f| f.role == Role::TabPanel));
         let r = h.find(Role::Tab, "하루").rect;
         h.take(r.x + r.w / 2.0, middle(r));
     }));

@@ -75,6 +75,54 @@ impl Theme {
     }
 }
 
+impl Theme {
+    pub(crate) const COLORS: usize = 15;
+
+    pub(crate) fn colors_mut(&mut self) -> [&mut Color; Self::COLORS] {
+        let Self {
+            background,
+            surface,
+            well,
+            text,
+            secondary,
+            muted,
+            border,
+            control_outline,
+            input_outline,
+            input_outline_hovered,
+            accent,
+            on_accent,
+            accent_text,
+            danger,
+            shadow,
+            control_radius: _,
+            panel_radius: _,
+            focus_band: _,
+        } = self;
+        [
+            background,
+            surface,
+            well,
+            text,
+            secondary,
+            muted,
+            border,
+            control_outline,
+            input_outline,
+            input_outline_hovered,
+            accent,
+            on_accent,
+            accent_text,
+            danger,
+            shadow,
+        ]
+    }
+
+    pub(crate) fn colors(&self) -> [Color; Self::COLORS] {
+        self.clone().colors_mut().map(|c| *c)
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::light()

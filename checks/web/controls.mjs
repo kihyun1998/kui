@@ -1,13 +1,8 @@
 import { check, sleep } from './browser.mjs';
 
 await check('controls', { width: 560, height: 700 }, async (page) => {
-  const { run, ok, shows, send } = page;
+  const { run, ok, shows, named } = page;
   const control = (role, name) => `[...document.querySelectorAll('main [role=${role}]')].find((e) => e.textContent === '${name}')`;
-  const seen = async (role, state) => {
-    const { nodes } = await send('Accessibility.getFullAXTree');
-    const found = nodes.filter((n) => !n.ignored && n.role?.value === role);
-    return found.map((n) => [n.name.value, ...(state ? [String(n.properties.find((p) => p.name === state)?.value.value)] : [])]);
-  };
   const focused = () => run('document.activeElement.textContent');
   const drag = async ({ x, cy }, from, to) => {
     await page.hover(x + from, cy);
@@ -18,10 +13,10 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   };
   await page.shot('light');
 
-  ok('checkboxes', await seen('checkbox', 'checked'), [['알림에 동의합니다', 'false'], ['소식도 받습니다', 'true']]);
-  ok('switches', await seen('switch', 'checked'), [['어두운 화면', 'false'], ['소리', 'true']]);
-  ok('tabs', await seen('tab', 'selected'), [['지구본', 'true'], ['지도', 'false'], ['하루', 'false']]);
-  ok('their list and panel', [await seen('tablist'), await seen('tabpanel')], [[['보기']], [['지구본']]]);
+  ok('checkboxes', await named('checkbox', 'checked'), [['알림에 동의합니다', 'false'], ['소식도 받습니다', 'true']]);
+  ok('switches', await named('switch', 'checked'), [['어두운 화면', 'false'], ['소리', 'true']]);
+  ok('tabs', await named('tab', 'selected'), [['지구본', 'true'], ['지도', 'false'], ['하루', 'false']]);
+  ok('their list and panel', [await named('tablist'), await named('tabpanel')], [['보기'], ['지구본']]);
   ok('the chosen tab and its panel point at each other', await run(`(() => {
     const [tab, panel] = [${control('tab', '지구본')}, document.querySelector('[role=tabpanel]')];
     return [tab.getAttribute('aria-controls') === panel.id, panel.getAttribute('aria-labelledby') === tab.id, panel.contains([...document.querySelectorAll('main span')].find((e) => e.textContent === '둥근 지구에서 봅니다.'))];
@@ -57,11 +52,11 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   await run(`(${sound}).click()`);
   await sleep(150);
   ok('a click from assistive technology is shown at once', await checked(sound), 'false');
-  const enter = { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' };
-  for (const autoRepeat of [false, true, true, true]) await send('Input.dispatchKeyEvent', { ...enter, autoRepeat });
-  await send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp', text: undefined });
-  await sleep(150);
+  await page.holdEnter();
   ok('Enter held down turns a switch once', await checked(sound), 'true');
+  await run(`(${page.button('보내기')}).focus()`);
+  await page.holdEnter();
+  ok('Enter held down clicks a button once', await shows('1번 보냈습니다'));
 
   const track = await page.box(dark);
   const [off, on] = [track.w - 30, track.w - 10];
@@ -91,12 +86,16 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   ok('and ends there', await checked(sound), 'true');
 
   const tab = (name) => control('tab', name);
-  const chosen = async () => (await seen('tab', 'selected')).filter(([, selected]) => selected === 'true').map(([name]) => name);
+  const panel = `document.querySelector('[role=tabpanel]')`;
+  const chosen = async () => (await named('tab', 'selected')).filter(([, selected]) => selected === 'true').map(([name]) => name);
   await page.press(tab('지도'));
   await sleep(400);
   await page.shot('second-tab');
-  ok('a click chooses a tab', [await chosen(), await seen('tabpanel'), await shows('둥근 지구에서 봅니다.')], [['지도'], [['지도']], false]);
-  ok('what is in it can be used', (await seen('checkbox', 'checked')).at(-1), ['국경 표시', 'true']);
+  ok('a click chooses a tab', [await chosen(), await named('tabpanel'), await shows('둥근 지구에서 봅니다.')], [['지도'], ['지도'], false]);
+  ok('what is in it can be used', (await named('checkbox', 'checked')).at(-1), ['국경 표시', 'true']);
+  await page.key('Tab', 9);
+  ok('Tab goes to it and not to its panel', [await focused(), await run(`${panel}.hasAttribute('tabindex')`)], ['국경 표시', false]);
+  await run(`(${tab('지도')}).focus()`);
   for (const [key, code, name] of [['ArrowRight', 39, '하루'], ['ArrowRight', 39, '지구본'], ['ArrowLeft', 37, '하루'], ['Home', 36, '지구본'], ['End', 35, '하루']]) {
     await page.key(key, code);
     ok(`${key} chooses ${name} and takes the keyboard along`, [await chosen(), await focused()], [[name], name]);
@@ -104,7 +103,10 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   await page.shot('focused-tab');
   ok('Tab can only reach the chosen tab', await run(`[...document.querySelectorAll('[role=tab]')].map((e) => e.tabIndex)`), [-1, -1, 0]);
   await page.key('Tab', 9);
-  ok('Tab goes on from the chosen tab', await run('document.activeElement.ariaLabel'), '이름');
+  ok('Tab goes on to a panel with only text', await run(`document.activeElement === ${panel}`));
+  await page.shot('focused-panel');
+  await page.key('Tab', 9);
+  ok('and from there to what comes next', await run('document.activeElement.ariaLabel'), '이름');
   await run(`(${control('switch', '소리')}).focus()`);
   await page.key('Tab', 9);
   ok('and comes to the chosen one only', await focused(), '하루');
@@ -117,7 +119,7 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   ok('it chooses the tab it is let go on', [await chosen(), await shows('고른 보기: 지구본')], [['지구본'], true]);
 
   await page.press(page.button('보내기'));
-  ok('a click after a drag works', await shows('1번 보냈습니다'));
+  ok('a click after a drag works', await shows('2번 보냈습니다'));
   await sleep(700);
   ok('frames while idle', await page.framesDuring(600), 0);
 });

@@ -102,6 +102,13 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
         await sleep(150);
       },
+      /** Holds Enter down until it has repeated three times. */
+      async holdEnter() {
+        const event = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+        for (const autoRepeat of [false, true, true, true]) await send('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', autoRepeat, ...event });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+        await sleep(150);
+      },
       async compose(text) {
         await send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
         await sleep(120);
@@ -117,9 +124,11 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         const { cx, cy } = await page.box(element);
         await page.click(cx, cy);
       },
-      async named(role) {
+      /** The names of what Chrome exposes with `role`, each with its `state` if one is asked for. */
+      async named(role, state) {
         const { nodes } = await send('Accessibility.getFullAXTree');
-        return nodes.filter((n) => !n.ignored && n.role?.value === role).map((n) => n.name.value);
+        const found = nodes.filter((n) => !n.ignored && n.role?.value === role);
+        return found.map((n) => (state ? [n.name.value, String(n.properties.find((p) => p.name === state)?.value.value)] : n.name.value));
       },
       async framesDuring(ms) {
         await run(`(() => { window.realFrame ??= requestAnimationFrame; window.frames_ = 0; window.requestAnimationFrame = (f) => { window.frames_++; return realFrame(f) } })()`);

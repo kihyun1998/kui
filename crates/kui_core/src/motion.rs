@@ -16,6 +16,12 @@ pub(crate) struct Shade {
 }
 
 impl Shade {
+    fn new(color: Color) -> Self {
+        let mut shade = Self::default();
+        shade.to(color, false);
+        shade
+    }
+
     pub fn to(&mut self, color: Color, smooth: bool) {
         let [r, g, b, a] = color.0;
         self.premultiplied.to([r * a, g * a, b * a, a], smooth);
@@ -28,6 +34,38 @@ impl Shade {
 
     fn step(&mut self, dt: f32) -> bool {
         self.premultiplied.step(dt, REST_UNIT)
+    }
+}
+
+/// The theme a control is drawn in, whose colours can be on their way to those of another one.
+#[derive(Default)]
+pub(crate) struct Palette {
+    theme: Option<Rc<Theme>>,
+    moving: Option<Box<[Shade; Theme::COLORS]>>,
+}
+
+impl Palette {
+    pub fn to(&mut self, theme: &Rc<Theme>, smooth: bool) {
+        let old = self.theme.replace(theme.clone());
+        let Some(old) = old.filter(|old| !Rc::ptr_eq(old, theme) && old != theme) else { return };
+        let moving = self.moving.get_or_insert_with(|| Box::new(old.colors().map(Shade::new)));
+        moving.iter_mut().zip(theme.colors()).for_each(|(shade, color)| shade.to(color, smooth));
+    }
+
+    /// `theme`, with the colours it is drawn in now.
+    pub fn drawn(&self, theme: &Rc<Theme>) -> Rc<Theme> {
+        let Some(moving) = &self.moving else { return theme.clone() };
+        let mut drawn = Theme::clone(theme);
+        drawn.colors_mut().into_iter().zip(moving.iter()).for_each(|(color, shade)| *color = shade.drawn());
+        Rc::new(drawn)
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
+        let moves = self.moving.iter_mut().flat_map(|m| m.iter_mut()).fold(false, |moving, s| moving | s.step(dt));
+        if !moves {
+            self.moving = None;
+        }
+        moves
     }
 }
 
@@ -44,6 +82,7 @@ pub(crate) struct Animation {
     /// The background of a container, or the colour of text.
     pub fill: Shade,
     pub outline: Shade,
+    pub palette: Palette,
     presence: Spring,
     lag: [Spring; 2],
     in_surface: [f32; 2],
@@ -98,6 +137,7 @@ impl Animation {
             | self.marker.step(dt, REST_PIXELS)
             | self.fill.step(dt)
             | self.outline.step(dt)
+            | self.palette.step(dt)
     }
 
     pub fn drawn_rect(&self, rect: Rect, shift: [f32; 2]) -> Rect {
@@ -120,6 +160,8 @@ pub(crate) struct Spot {
     in_surface: [f32; 2],
     moved_back: [f32; 2],
     pub animate: bool,
+    /// Whether its colours move although it is not animated itself, since it is a part of a control that is.
+    pub recolors: bool,
     pub leaving: bool,
     pub theme: Rc<Theme>,
 }
@@ -146,6 +188,7 @@ impl Inside {
             in_container: [x, y as f32],
             in_surface: [self.in_surface[0] + x, self.in_surface[1] + y as f32],
             animate: false,
+            recolors: false,
             ..self.spot.clone()
         }
     }

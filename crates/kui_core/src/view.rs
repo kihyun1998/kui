@@ -27,6 +27,7 @@ pub trait View: Sized {
     ///
     /// It moves when its place inside its container changes, and goes along at once when the container itself moves or
     /// the window changes size. Only what is drawn takes time: clicks, layout and screen readers use the new place.
+    /// All colours of a button, an input, a checkbox, a switch or the names of [`tabs`] move to a new theme together.
     fn animate(self) -> Element {
         let mut element = self.into_element();
         element.look.animate = true;
@@ -516,7 +517,8 @@ pub struct Tabs {
 /// A row of `names` to choose from, with `content` for the chosen one below it. `label` is what a screen reader calls the row.
 ///
 /// Only the content of the chosen tab is built, so state made inside it is lost once another is chosen. The left and
-/// right arrows, Home and End choose with the keyboard, and the marker can be dragged.
+/// right arrows, Home and End choose with the keyboard, and the marker can be dragged. Tab goes on from the chosen name
+/// into the content, or stops at the content as a whole when nothing in it takes the keyboard.
 ///
 /// With [`on_change`](Tabs::on_change), it always shows `chosen`, so the app must store each change.
 /// Without it, it keeps its own choice and `chosen` is where it starts. Past the end, the last one is chosen.

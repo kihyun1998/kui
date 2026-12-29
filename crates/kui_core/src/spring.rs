@@ -95,6 +95,15 @@ impl<const N: usize> Glide<N> {
         self.at = Some(at);
     }
 
+    pub fn target(&self) -> Option<[f32; N]> {
+        self.at
+    }
+
+    /// Is at `at` at once, with nothing left of an earlier movement.
+    pub fn jump(&mut self, at: [f32; N]) {
+        *self = Self { at: Some(at), ..Self::default() };
+    }
+
     pub fn drawn(&self) -> [f32; N] {
         let at = self.at.unwrap_or([0.0; N]);
         std::array::from_fn(|i| at[i] + self.lag[i].value)

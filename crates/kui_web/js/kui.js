@@ -182,7 +182,7 @@ function describe(items) {
     elements.delete(id);
   }
   const filled = new Map();
-  for (const [id, kind, container, inert, content, x, y, w, h, fontSize, weight, on, pair, label, value, placeholder] of items) {
+  for (const [id, kind, container, inert, stop, content, x, y, w, h, fontSize, weight, on, pair, label, value, placeholder] of items) {
     let element = elements.get(id);
     if (!element) elements.set(id, element = create(id, kind));
     if (kind === 'input') {
@@ -191,12 +191,14 @@ function describe(items) {
     }
     if (CONTROLS[kind]) element[CONTROLS[kind]] = on === 1;
     if (kind === 'tab') {
-      element.tabIndex = on === 1 ? 0 : -1;
+      element.tabIndex = stop === 1 ? 0 : -1;
       if (pair) element.setAttribute('aria-controls', htmlId(pair));
       else element.removeAttribute('aria-controls');
     }
     if (kind === 'tabpanel') {
       element.setAttribute('aria-labelledby', htmlId(pair));
+      if (stop) element.tabIndex = 0;
+      else element.removeAttribute('tabindex');
     } else if (TAGS[kind] || kind === 'input') {
       if (label) element.ariaLabel = label;
     } else if (element.textContent !== label) {
@@ -302,16 +304,16 @@ addEventListener('keydown', (event) => {
   schedule();
 });
 
-const idOf = (element) => Number(element.closest?.('main button, main input')?.dataset.id ?? 0);
 main.addEventListener('click', (event) => {
-  if (!event.target.closest('button')) return;
-  app.kui_activate(idOf(event.target));
+  const button = event.target.closest('button');
+  if (!button) return;
+  app.kui_activate(Number(button.dataset.id));
   schedule();
 });
 const KEYS = { ArrowLeft: 0, ArrowRight: 1, Home: 2, End: 3 };
 main.addEventListener('keydown', (event) => {
   const role = event.target.getAttribute('role');
-  if (event.key === 'Enter' && (role === 'checkbox' || (role === 'switch' && event.repeat))) event.preventDefault();
+  if (event.key === 'Enter' && (role === 'checkbox' || (event.repeat && event.target.matches('button')))) event.preventDefault();
   if (role !== 'tab' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
   if (!(event.key in KEYS) || !app.kui_key(KEYS[event.key])) return;
   event.preventDefault();
@@ -322,7 +324,7 @@ const setFocus = (id, ring) => queueMicrotask(() => {
   app.kui_focus(id, ring);
   schedule();
 });
-main.addEventListener('focusin', ({ target }) => setFocus(idOf(target), target.matches('button:focus-visible') ? 1 : 0));
+main.addEventListener('focusin', ({ target }) => setFocus(Number(target.dataset.id), target.matches(':focus-visible:not(input)') ? 1 : 0));
 main.addEventListener('focusout', () => setFocus(0, 0));
 const setActive = (active) => () => {
   app.kui_active(active);

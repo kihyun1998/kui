@@ -169,6 +169,24 @@ impl TabRow {
         self.0.get(i).copied()
     }
 
+    fn ends(&self) -> Option<[f32; 2]> {
+        let (first, last) = (self.0.first()?, self.0.last()?);
+        Some([first[0], last[0] + last[1]])
+    }
+
+    /// Whether the row is long enough for a marker that starts at `x` to be in it.
+    pub fn reaches(&self, x: f32) -> bool {
+        self.ends().is_some_and(|[_, end]| x < end)
+    }
+
+    /// The start and width of a marker that is pressed together where it would leave the row.
+    fn squeeze(&self, [x, w]: [f32; 2]) -> Option<[f32; 2]> {
+        const LEAST: f32 = 2.0 * TAB_RADIUS;
+        let [start, end] = self.ends()?;
+        let from = x.clamp(start, end - LEAST);
+        Some([from, (x + w).clamp(from + LEAST, end) - from])
+    }
+
     fn middles(&self) -> impl Iterator<Item = f32> {
         self.0.iter().map(|[x, w]| x + w / 2.0)
     }
@@ -207,16 +225,14 @@ impl TabRow {
 pub(crate) fn paint_tabs(brush: &mut Brush, list: &TabList, row: &TabRow, r: Rect, marker: [f32; 2], ringed: bool, theme: &Theme) {
     let r = brush.snap(r);
     brush.scene.outlined(r, TAB_RADIUS + LIST_PADDING, 1.0, theme.border.over(theme.well), theme.well);
-    let (Some(first), Some(last)) = (row.0.first(), row.0.last()) else { return };
-    let start = marker[0].max(first[0]);
-    let end = (marker[0] + marker[1]).min(last[0] + last[1]);
-    let body = Rect { x: r.x + start, y: r.y + LIST_PADDING, w: end - start, h: TAB_HEIGHT };
+    let Some([start, w]) = row.squeeze(marker) else { return };
+    let body = Rect { x: r.x + start, y: r.y + LIST_PADDING, w, h: TAB_HEIGHT };
     if ringed {
         brush.scene.ring(body, TAB_RADIUS, theme.accent, theme.well);
     }
     brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, TAB_RADIUS, 2.0, theme.shadow.alpha(0.07));
     brush.scene.outlined(body.inset(-1.0, -1.0), TAB_RADIUS + 1.0, 1.0, theme.border.over(theme.well), theme.surface);
-    let position = row.position((start + end) / 2.0);
+    let position = row.position(start + w / 2.0);
     for (i, (name, [x, _])) in list.names.iter().zip(&row.0).enumerate() {
         let near = (1.0 - (position - i as f32).abs()).max(0.0);
         brush.line(name, LABEL, theme.secondary.mix(theme.accent_text, near), r.x + x + TAB_PADDING, r.y + r.h / 2.0);

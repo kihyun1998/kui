@@ -10,6 +10,7 @@ mod spring;
 mod state;
 mod text;
 mod theme;
+mod tick;
 mod ui;
 mod view;
 

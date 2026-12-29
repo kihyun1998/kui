@@ -5,6 +5,7 @@ use skrifa::{DrawMemory, GlyphId, ScalerFont, Tag, font::glyph::outline::PathSin
 
 use crate::{
     scene::{ATLAS_SIZE, DirtyRows},
+    tick,
     view::{LINE_HEIGHT, Weight},
 };
 
@@ -211,25 +212,26 @@ impl Text {
 
     pub fn cell(&mut self, face: usize, glyph: u32, size: f32, phase: u8) -> Cell {
         let key = CellKey::Glyph { face, glyph, size_bits: size.to_bits(), phase };
-        if let Some(cell) = self.cells.get(&key) {
-            return *cell;
-        }
-        let mut path = Lines::default();
-        if let Some(outline) = ScalerFont::unhinted(self.faces[face].font.clone(), Some(size)).outline(GlyphId::new(glyph)) {
-            let _ = outline.draw(DrawMemory::Scratch, &mut path);
-        }
-        let cell = self.rasterize(&path.segs, f32::from(phase) / f32::from(PHASES));
-        self.cells.insert(key, cell);
-        cell
+        self.cached(key, f32::from(phase) / f32::from(PHASES), |text| {
+            let mut path = Lines::default();
+            if let Some(outline) = ScalerFont::unhinted(text.faces[face].font.clone(), Some(size)).outline(GlyphId::new(glyph)) {
+                let _ = outline.draw(DrawMemory::Scratch, &mut path);
+            }
+            path.segs
+        })
     }
 
     /// The check mark, with `unit` pixels for each unit of its box. It hangs from the top left corner of the box.
     pub fn tick(&mut self, unit: f32) -> Cell {
-        let key = CellKey::Tick { unit_bits: unit.to_bits() };
+        self.cached(CellKey::Tick { unit_bits: unit.to_bits() }, 0.0, |_| tick::outline(unit))
+    }
+
+    fn cached(&mut self, key: CellKey, dx: f32, outline: impl FnOnce(&Self) -> Vec<[f32; 4]>) -> Cell {
         if let Some(cell) = self.cells.get(&key) {
             return *cell;
         }
-        let cell = self.rasterize(&tick_outline(unit), 0.0);
+        let segs = outline(self);
+        let cell = self.rasterize(&segs, dx);
         self.cells.insert(key, cell);
         cell
     }
@@ -295,51 +297,6 @@ fn units_per_em(data: &[u8]) -> Option<f32> {
     let tables = u16_at(base + 4)? as usize;
     let head = (0..tables).map(|i| base + 12 + i * 16).find(|at| data.get(*at..at + 4) == Some(b"head"))?;
     u16_at(u32_at(head + 8)? + 18).map(f32::from)
-}
-
-/// The side of the square a check mark is drawn in.
-pub(crate) const TICK_BOX: f32 = 18.0;
-const TICK: [[f32; 2]; 3] = [[4.6, 9.3], [7.7, 12.3], [13.5, 6.0]];
-const TICK_HALF_WIDTH: f32 = 0.95;
-
-fn tick_lengths() -> [f32; 2] {
-    [0, 1].map(|i| (TICK[i + 1][0] - TICK[i][0]).hypot(TICK[i + 1][1] - TICK[i][1]))
-}
-
-/// How far to the right a check mark reaches when `share` of its length is drawn.
-pub(crate) fn tick_end(share: f32) -> f32 {
-    let [down, up] = tick_lengths();
-    let at = share * (down + up);
-    let x = if at < down { TICK[0][0] + (TICK[1][0] - TICK[0][0]) * at / down } else { TICK[1][0] + (TICK[2][0] - TICK[1][0]) * (at - down) / up };
-    x + TICK_HALF_WIDTH
-}
-
-/// One line around the check mark, with round ends and a round corner. Up is positive, as in a glyph.
-fn tick_outline(unit: f32) -> Vec<[f32; 4]> {
-    use std::f32::consts::PI;
-    const ARC_STEPS: u8 = 12;
-    let [a, b, c] = TICK;
-    let [down, up] = tick_lengths();
-    let normal = |from: [f32; 2], to: [f32; 2], length: f32| [(from[1] - to[1]) / length, (to[0] - from[0]) / length];
-    let (first, second) = (normal(a, b, down), normal(b, c, up));
-    let angle = |n: [f32; 2]| n[1].atan2(n[0]);
-    let mut points = Vec::new();
-    let mut arc = |center: [f32; 2], from: f32, sweep: f32| {
-        for i in 0..=ARC_STEPS {
-            let at = from - sweep * f32::from(i) / f32::from(ARC_STEPS);
-            points.push([center[0] + TICK_HALF_WIDTH * at.cos(), center[1] + TICK_HALF_WIDTH * at.sin()]);
-        }
-    };
-    arc(a, angle(first) + PI, PI);
-    arc(b, angle(first), angle(first) - angle(second));
-    arc(c, angle(second), PI);
-    let inner = TICK_HALF_WIDTH / (1.0 + first[0] * second[0] + first[1] * second[1]);
-    points.push([0, 1].map(|d| b[d] - (first[d] + second[d]) * inner));
-    let mut path = Lines::default();
-    path.move_to(points[0][0] * unit, -points[0][1] * unit);
-    points[1..].iter().for_each(|p| path.line_to(p[0] * unit, -p[1] * unit));
-    path.close();
-    path.segs
 }
 
 /// Adds the signed area a segment covers to each pixel, so a running sum along a row gives coverage.

@@ -5,7 +5,9 @@ use std::{
     rc::Rc,
 };
 
-use kui_core::{Cursor, Cx, Key, Rect, Role, Theme, Toggle, Ui, View, button, card, checkbox, column, component, input, row, switch, tabs, text, themed};
+use kui_core::{
+    Cursor, Cx, Element, Key, Rect, Role, Semantics, State, Theme, Toggle, Ui, View, button, card, checkbox, column, component, input, layer, row, scroll, switch, tabs, text, themed,
+};
 use screen::*;
 
 type Make = fn(&'static str, bool) -> Toggle;
@@ -702,6 +704,9 @@ fn only_the_marker_can_be_dragged_and_leaving_the_window_lands_it() {
     drag_marker(&mut ui, &mut now, "abcdef", &[-20.0]);
     assert!(!ui.is_dragging());
     ui.pointer_left();
+    let list = find(&ui, "보기").rect;
+    ui.pointer_moved(list.x + 1.0, list.y + 1.0);
+    assert_eq!(ui.cursor(), Cursor::Default, "the edge around the names is nothing to click");
     let (_, y) = drag_marker(&mut ui, &mut now, "ab", &[60.0]);
     assert!(ui.is_dragging() && y > 0.0);
     ui.pointer_left();
@@ -894,7 +899,9 @@ fn a_drag_ends_when_there_are_other_tabs() {
         assert_eq!(ui.pointer_released(x, y), None, "it was no click");
         if left > 0 {
             let first = box_of(&ui, "ab");
-            both_near(*markers(&mut ui, &mut now).last().unwrap(), first);
+            let back = markers(&mut ui, &mut now);
+            assert!(back.iter().filter(|m| m[0] > first[0] + 5.0).count() >= 3, "it goes back over many frames: {back:?}");
+            both_near(*back.last().unwrap(), first);
             assert_eq!(chosen(&ui), "ab");
         }
     }
@@ -915,4 +922,221 @@ fn a_drag_goes_on_when_only_other_tabs_change() {
     find(&ui, "셋");
     assert!(ui.is_dragging());
     assert_eq!(marker_at(&mut ui, now), held);
+}
+
+/// A tab set called "보기" with these names and this choice, which both can change.
+fn named_tabs(names: &'static [&'static str], chosen: usize) -> (Ui, State<(&'static [&'static str], usize)>) {
+    let (ui, state, _) = with_state((names, chosen), |(names, chosen)| tabs("보기", names.iter().copied(), chosen, |i| text(format!("in {i}"))).on_change(|_| {}).into_element());
+    (ui, state)
+}
+
+#[test]
+fn a_marker_whose_place_is_gone_is_at_once_where_the_chosen_tab_is_now() {
+    let long: &[&str] = &["ab", "한글", "abcdef", "ab한글", "테스트"];
+    let shorter: &[&str] = &["a", "b", "ab", "aa", "bb"];
+    for (chosen, left, now_chosen) in [(4, &long[..2], 1), (2, &long[1..3], 1), (3, &long[..4], 0), (4, shorter, 4)] {
+        let (mut ui, state) = named_tabs(long, chosen);
+        state.set((left, now_chosen));
+        let mut now = 0.0;
+        let seen = markers(&mut ui, &mut now);
+        let there = box_of(&ui, left[now_chosen]);
+        seen.into_iter().for_each(|at| both_near(at, there));
+    }
+}
+
+#[test]
+fn when_names_come_the_marker_moves_to_the_chosen_tab() {
+    let (mut ui, state) = named_tabs(&NAMES[..2], 1);
+    let from = marker_at(&mut ui, 0.0);
+    state.set((&NAMES, 2));
+    let mut now = 0.0;
+    let there = markers(&mut ui, &mut now);
+    let to = box_of(&ui, "abcdef");
+    assert!(there.iter().filter(|m| m[0] > from[0] + 5.0 && m[0] < to[0] - 5.0).count() >= 4, "{there:?}");
+    both_near(*there.last().unwrap(), to);
+}
+
+#[track_caller]
+fn never_inside_out(ui: &mut Ui, now: &mut f64) {
+    let widths = film_of(ui, now, |ui, now| ui.frame(now).quads.iter().map(|q| q.rect[2]).fold(f32::MAX, f32::min));
+    assert!(widths.len() > 4 && widths.iter().all(|w| *w >= 0.0), "{widths:?}");
+}
+
+#[test]
+fn the_marker_never_has_a_negative_width() {
+    let (mut ui, ..) = held_tabs(true);
+    let mut now = 0.0;
+    let (x, y) = drag_marker(&mut ui, &mut now, "ab", &[400.0]);
+    ui.pointer_released(x, y);
+    never_inside_out(&mut ui, &mut now);
+
+    let long = &["한글 테스트 한글 테스트", "한글 테스트 한글", "ab"];
+    let (mut ui, state) = named_tabs(long, 0);
+    state.set((long, 2));
+    for _ in 0..4 {
+        now += FRAME;
+        ui.frame(now);
+    }
+    state.set((&["a", "b", "ab"], 2));
+    never_inside_out(&mut ui, &mut now);
+}
+
+/// The colours of everything drawn, in order. The first is that of the animated text above the control.
+fn colours(ui: &mut Ui, now: f64) -> Vec<[f32; 4]> {
+    let quads = ui.frame(now).quads;
+    let first = quads.iter().position(|q| q.params[2] == 1.0).expect("the text");
+    [first].into_iter().chain((0..quads.len()).filter(|i| *i != first)).map(|i| quads[i].color).collect()
+}
+
+/// A control below an animated text, in the light theme or in a dark one with the same background.
+fn recoloured(control: impl Fn() -> Element + 'static) -> (Ui, State<bool>) {
+    let (ui, dark, _) = with_state(false, move |dark| {
+        let theme = if dark { Theme { background: Theme::light().background, ..Theme::dark() } } else { Theme::light() };
+        themed(theme, column((text("a").animate(), control())).gap(10.0).padding(20.0))
+    });
+    (ui, dark)
+}
+
+type Control = (&'static str, fn() -> Element);
+
+const ANIMATED: [Control; 9] = [
+    ("checkbox", || checkbox("b", false).animate()),
+    ("ticked checkbox", || checkbox("b", true).animate()),
+    ("switch", || switch("b", false).animate()),
+    ("switch that is on", || switch("b", true).animate()),
+    ("tabs", || tabs("t", NAMES, 1, |_| column(None::<&str>)).animate()),
+    ("button", || button("b").animate()),
+    ("quiet button", || button("b").secondary().animate()),
+    ("empty input", || input("i", "").placeholder("b").animate()),
+    ("input", || input("i", "b").animate()),
+];
+
+#[test]
+fn the_colours_inside_an_animated_control_move_to_a_new_theme_as_those_of_text_do() {
+    for (name, control) in ANIMATED {
+        let (mut ui, dark) = recoloured(control);
+        let mut now = 0.0;
+        let start = colours(&mut ui, now);
+        dark.set(true);
+        let shots = film_of(&mut ui, &mut now, colours);
+        let end = shots.last().unwrap();
+        assert!(shots.len() > 6 && start.iter().zip(end).skip(1).any(|(a, b)| a != b), "{name}: {shots:?}");
+        for shot in &shots {
+            let share = (shot[0][0] - start[0][0]) / (end[0][0] - start[0][0]);
+            for ((from, to), at) in start.iter().zip(end).zip(shot) {
+                let there: Vec<_> = from.iter().zip(to).map(|(a, b)| a + (b - a) * share).collect();
+                assert!(there.iter().zip(at).all(|(a, b)| (a - b).abs() < 0.01), "{name}: at {share} of the way {at:?} is not {there:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_theme_that_changes_back_on_the_way_turns_the_colours_of_a_control_around_with_those_of_text() {
+    let (mut ui, dark) = recoloured(|| checkbox("b", false).animate());
+    let mut now = 0.0;
+    for (frame, to) in [(0, Some(true)), (1, None), (2, None), (3, Some(false)), (4, None), (5, None), (6, Some(true)), (7, None)] {
+        to.inspect(|to| dark.set(*to));
+        now += FRAME;
+        let inks: Vec<_> = ui.frame(now).quads.iter().filter(|q| q.params[2] == 1.0).map(|q| q.color).collect();
+        let [text, label] = inks[..] else { panic!("{inks:?}") };
+        assert!(text.iter().zip(label).all(|(a, b)| (a - b).abs() < 0.001), "frame {frame}: {text:?} is not {label:?}");
+        assert!(frame == 0 || text[0] > Theme::light().text.0[0] && text[0] < Theme::dark().text.0[0], "it is on its way: {text:?}");
+    }
+}
+
+#[test]
+fn only_a_control_that_asks_moves_to_a_new_theme() {
+    for control in [|| checkbox("b", true).into_element(), || tabs("t", NAMES, 1, |_| "b").into_element(), || button("b").into_element(), || input("i", "b").into_element()] {
+        let (mut ui, dark) = recoloured(control);
+        dark.set(true);
+        let mut now = 0.0;
+        let shots = film_of(&mut ui, &mut now, colours);
+        assert!(shots.len() > 6 && shots.iter().all(|s| s[1..] == shots.last().unwrap()[1..]), "{shots:?}");
+    }
+    let (mut ui, dark) = recoloured(|| tabs("t", NAMES, 1, |_| "b").animate());
+    let content = |ui: &mut Ui, now: f64| *colours(ui, now).last().unwrap();
+    assert_eq!(content(&mut ui, 0.0), Theme::light().text.0);
+    dark.set(true);
+    assert_eq!(content(&mut ui, 0.0), Theme::dark().text.0, "what the app put in the panel did not ask");
+}
+
+fn panel(ui: &Ui) -> Semantics {
+    ui.semantics().into_iter().find(|s| s.role == Role::TabPanel).expect("a panel")
+}
+
+/// What Tab stops at from the start to the end, by role and label.
+fn stops(ui: &mut Ui) -> Vec<(Role, String)> {
+    ui.set_focus(None, false);
+    let mut seen: Vec<Semantics> = Vec::new();
+    loop {
+        ui.move_focus(false);
+        let Some(at) = ui.semantics().into_iter().find(|s| Some(s.id) == ui.focused()) else { break };
+        if seen.first().is_some_and(|s| s.id == at.id) {
+            break;
+        }
+        assert!(at.stop, "{at:?}");
+        seen.push(at);
+    }
+    let all: Vec<_> = ui.semantics().into_iter().filter(|s| s.stop).map(|s| s.id).collect();
+    assert_eq!(all, seen.iter().map(|s| s.id).collect::<Vec<_>>(), "a platform hears of the same stops");
+    seen.into_iter().map(|s| (s.role, s.label)).collect()
+}
+
+#[test]
+fn tab_reaches_a_panel_only_when_nothing_in_it_takes_the_keyboard() {
+    type Content = fn(usize) -> Element;
+    let contents: [(Content, &[(Role, &str)]); 6] = [
+        (|_| text("in").into_element(), &[(Role::TabPanel, "ab")]),
+        (|_| column(None::<&str>).into_element(), &[(Role::TabPanel, "ab")]),
+        (|_| column((text("in"), scroll(column((text("in"), checkbox("c", false)))))).into_element(), &[(Role::Checkbox, "c")]),
+        (|_| component(|_: &mut Cx| input("i", "")), &[(Role::Input, "i")]),
+        (|_| tabs("t", ["x"], 0, |_| "in").into_element(), &[(Role::Tab, "x"), (Role::TabPanel, "x")]),
+        (|_| column((text("in"), layer("l", button("b")))).into_element(), &[(Role::TabPanel, "ab"), (Role::Button, "b")]),
+    ];
+    for (content, inside) in contents {
+        let mut ui = screen(tabs("보기", NAMES, 0, content));
+        let wanted = [&[(Role::Tab, "ab")], inside].concat();
+        assert_eq!(stops(&mut ui), wanted.into_iter().map(|(role, name)| (role, name.to_string())).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_panel_with_the_keyboard_is_marked_and_leaves_its_keys_alone() {
+    let mut ui = screen(column((tabs("보기", NAMES, 0, |_| text("in")), button("after"))).padding(20.0));
+    let accent = Theme::light().accent;
+    ui.move_focus(false);
+    ui.move_focus(false);
+    let r = panel(&ui);
+    assert_eq!(ui.focused(), Some(r.id));
+    let ring = drawn(&mut ui, 0.0, accent)[0];
+    assert!(ring[0] < r.rect.x && ring[1] < r.rect.y && ring[0] + ring[2] > r.rect.x + r.rect.w && ring[1] + ring[3] > r.rect.y + r.rect.h, "{ring:?}");
+    for key in [Key::Enter, Key::Space, Key::Left, Key::Right, Key::Home, Key::End] {
+        assert!(!ui.press_key(key), "{key:?} scrolls or does nothing");
+    }
+    assert_eq!(chosen(&ui), "ab");
+    ui.move_focus(false);
+    assert_eq!(ui.focused(), Some(find(&ui, "after").id));
+    ui.move_focus(true);
+    assert_eq!(ui.focused(), Some(r.id));
+    ui.set_focus(Some(r.id), false);
+    assert!(drawn(&mut ui, 0.0, accent).is_empty(), "a click shows no mark");
+    ui.pointer_moved(r.rect.x + 2.0, r.rect.y + 2.0);
+    assert_eq!((ui.cursor(), ui.pointer_released(r.rect.x + 2.0, r.rect.y + 2.0)), (Cursor::Default, None), "it is nothing to click");
+}
+
+#[test]
+fn a_panel_that_gets_something_to_focus_lets_the_keyboard_go_on_into_it() {
+    let (mut ui, loaded, _) = with_state(false, |loaded| column((button("before"), tabs("보기", NAMES, 0, move |_| column((text("in"), loaded.then(|| button("in 0"))))), button("after"))).into_element());
+    let panel = panel(&ui).id;
+    ui.set_focus(Some(panel), true);
+    loaded.set(true);
+    ui.frame(0.0);
+    assert_eq!(ui.focused(), Some(panel), "it stays until it is moved");
+    ui.move_focus(false);
+    assert_eq!(ui.focused(), Some(find(&ui, "in 0").id));
+    ui.move_focus(true);
+    assert_eq!(ui.focused(), Some(find(&ui, "ab").id));
+    ui.set_focus(Some(panel), true);
+    assert_eq!(ui.focused(), None);
 }
