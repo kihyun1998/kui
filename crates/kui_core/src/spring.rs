@@ -95,6 +95,12 @@ impl<const N: usize> Glide<N> {
         self.at = Some(at);
     }
 
+    /// Like [`to`](Self::to) for a part of something of which `seen` can be seen, from 0 to 1. While that is next to nothing it is there at once.
+    pub fn go_while_seen(&mut self, at: [f32; N], seen: f32, smooth: bool) {
+        const HIDDEN: f32 = 0.05;
+        if seen < HIDDEN { self.jump(at) } else { self.to(at, smooth) }
+    }
+
     pub fn target(&self) -> Option<[f32; N]> {
         self.at
     }

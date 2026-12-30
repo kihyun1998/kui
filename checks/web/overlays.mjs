@@ -41,6 +41,22 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
   await page.press(button('지우기'));
   ok('its button runs once', [await named('dialog'), await shows('남은 이슈: 2'), await notices()], [[], true, ['이슈를 지웠습니다']]);
 
+  await page.press(opener);
+  await page.resize(240, 200);
+  await settle();
+  const words = `document.querySelectorAll('[role=dialog] span')[1]`;
+  const places = async () => [await page.box(`document.querySelector('[role=dialog] > span')`), await page.box(button('취소')), await page.box(button('지우기'))].map((b) => b.y);
+  const [still, top] = [await places(), (await page.box(words)).y];
+  await page.mouse('mouseWheel', 120, 90, { button: 'none', buttons: 0, deltaX: 0, deltaY: 300 });
+  await settle();
+  await page.shot('short-dialog');
+  const last = await page.box(words);
+  ok('in a short window its title and buttons are in view', [still[0] >= 0, still[2] + 36 <= 200], [true, true]);
+  ok('and only its text scrolls, up to its end', [await places(), last.y < top, last.y + last.h <= still[1]], [still, true, true]);
+  await page.key(...ESCAPE);
+  await page.resize(560, 780);
+  await settle();
+
   const sort = button('정렬');
   const menuButton = async () => {
     const found = await node('button', '정렬');
@@ -101,6 +117,12 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
   ok('it goes on to a neighbour at once', await named('tooltip'), ['주소를 복사합니다']);
   await page.key(...ESCAPE);
   ok('Escape takes it away', await named('tooltip'), []);
+  await page.press(`document.querySelectorAll('[role=switch]')[1]`);
+  await page.hover(share.cx, share.cy);
+  await sleep(1000);
+  await page.shot('tooltip-arrow');
+  await page.key(...ESCAPE);
+  await page.press(`document.querySelectorAll('[role=switch]')[1]`);
   await page.hover(10, 10);
   await focus(button('보관'));
   await page.key(...TAB);
@@ -136,6 +158,17 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
   ok('it stays while it has the keyboard', (await notices()).length, 1);
   await page.key(...ENTER);
   ok('and gives it back', [await notices(), await focused(), await shows('담은 이슈: 1')], [[], '목록에서 빼기', true]);
+  await page.press(button('목록에 담기'));
+  await focus(button('되돌리기'));
+  await run(`(${button('목록에 담기')}).click()`);
+  await settle();
+  await page.shot('toast-in-front');
+  const kept = await page.box(`document.querySelector('.toast')`);
+  const reached = await run(`document.elementFromPoint(${kept.x + 40}, ${kept.cy}).closest('.toast') === document.querySelector('.toast')`);
+  ok('the toast with the keyboard takes the pointer, not a newer one', [(await notices()).length, await focused(), reached], [2, '되돌리기', true]);
+  await page.key(...ENTER);
+  await settle();
+  await page.press(button('되돌리기'));
   await page.press(button('목록에 담기'));
   await settle();
   const pushed = await page.box(`document.querySelector('.toast')`);

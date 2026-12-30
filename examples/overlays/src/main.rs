@@ -12,6 +12,7 @@ fn note(content: impl Into<String>) -> impl View {
 
 pub fn overlays(cx: &mut Cx) -> impl View {
     let dark = cx.state(|| false);
+    let arrow = cx.state(|| false);
     let asks = cx.state(|| false);
     let issues = cx.state(|| 3);
     let order = cx.state(|| 0);
@@ -46,7 +47,7 @@ pub fn overlays(cx: &mut Cx) -> impl View {
     .gap(12.0);
 
     let tooltips = card((
-        heading("Tooltip"),
+        row((column(heading("Tooltip")).grow(1.0), switch("화살표", arrow.get()).on_change(move |v| arrow.set(v)))).align_cross(Align::Center),
         row((
             button("저장").secondary().tooltip("이 이슈를 저장합니다"),
             button("공유").secondary().tooltip("주소를 복사합니다"),
@@ -70,7 +71,8 @@ pub fn overlays(cx: &mut Cx) -> impl View {
     ))
     .gap(12.0);
 
-    let theme = if dark.get() { Theme::dark() } else { Theme::light() };
+    let colors = if dark.get() { Theme::dark() } else { Theme::light() };
+    let theme = Theme { tooltip_arrow: if arrow.get() { 5.0 } else { 0.0 }, ..colors };
     let looks = switch("어두운 화면", dark.get()).on_change(move |v| dark.set(v));
     themed(theme, column(column((looks, dialogs, menus, tooltips, notices)).gap(16.0).stretch().width(400.0)).align_cross(Align::Center).padding(24.0).fill())
 }

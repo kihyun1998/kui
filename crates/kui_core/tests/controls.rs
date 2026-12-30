@@ -1,9 +1,6 @@
 mod screen;
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use kui_core::{
     Cursor, Cx, Element, Key, Rect, Role, Semantics, State, Theme, Toggle, Ui, View, button, card, checkbox, column, component, input, layer, row, scroll, switch, tabs, text, themed,
@@ -13,8 +10,6 @@ use screen::*;
 type Make = fn(&'static str, bool) -> Toggle;
 
 const KINDS: [(Make, Role); 2] = [(checkbox, Role::Checkbox), (switch, Role::Switch)];
-
-type Heard<T> = Rc<RefCell<Vec<T>>>;
 
 fn is_on(ui: &Ui, label: &str) -> bool {
     find(ui, label).on.expect("it is on or off")

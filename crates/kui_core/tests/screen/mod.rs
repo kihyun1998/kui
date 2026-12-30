@@ -1,11 +1,17 @@
 #![allow(dead_code)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use kui_core::{Color, Cx, Semantics, State, Ui, View, column, component};
 
 pub const FRAME: f64 = 1.0 / 60.0;
 pub const RED: Color = Color::rgb(255, 0, 0);
+
+/// What the handlers of an app were called with, one after another.
+pub type Heard<T> = Rc<RefCell<Vec<T>>>;
 
 pub fn font() -> Vec<Vec<u8>> {
     vec![include_bytes!("../../../../assets/fonts/KuiSans-counter.ttf").to_vec()]

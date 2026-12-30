@@ -1,4 +1,4 @@
-use std::{mem, rc::Rc};
+use std::rc::Rc;
 
 use crate::{
     scene::{Color, Rect},
@@ -90,8 +90,6 @@ pub(crate) struct Animation {
     pub outline: Shade,
     pub palette: Palette,
     presence: Spring,
-    /// Whether its first frame shows the start of its way in.
-    pub starts: bool,
     lag: [Spring; 2],
     in_surface: [f32; 2],
     in_container: Option<[f32; 2]>,
@@ -140,11 +138,10 @@ impl Animation {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        let waits = mem::take(&mut self.starts) && dt.is_finite();
         self.lag.iter_mut().fold(false, |moving, s| moving | s.step(dt, Pace::Move, REST_PIXELS))
             | self.hover.step(dt, Pace::Move, REST_UNIT)
             | self.press.step(dt, Pace::Press, REST_UNIT)
-            | self.presence.step(if waits { 0.0 } else { dt }, Pace::Opening, REST_UNIT)
+            | self.presence.step(dt, Pace::Opening, REST_UNIT)
             | self.size.step(dt, REST_PIXELS)
             | self.opacity.step(dt, REST_UNIT)
             | self.on.step(dt, REST_UNIT)
@@ -217,7 +214,6 @@ impl Inside {
 #[derive(Clone, Copy)]
 pub(crate) struct Grown {
     pub body: Rect,
-    pub radius: f32,
     /// How much of what is inside it can be seen, and how far that is from its place.
     pub inside: f32,
     pub shift: [f32; 2],

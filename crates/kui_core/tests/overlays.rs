@@ -2,7 +2,7 @@ mod screen;
 
 use std::{cell::Cell, rc::Rc};
 
-use kui_core::{Align, Color, Cx, Element, Key, MenuItem, Quad, Rect, Role, Semantics, State, Theme, Toasts, Ui, View, button, checkbox, column, component, dialog, input, item, menu, row, scroll, text, themed, toast};
+use kui_core::{ATLAS_SIZE, Align, Color, Cx, Element, Key, MenuItem, Quad, Rect, Role, ScrollStep, Semantics, State, Theme, Toasts, Ui, View, button, checkbox, column, component, dialog, input, item, layer, list, menu, row, scroll, tabs, text, themed, toast};
 use screen::*;
 
 const DANGER: Color = Color::rgb(196, 43, 43);
@@ -127,6 +127,23 @@ fn a_dialog_gives_the_keyboard_to_its_button_if_nothing_had_it() {
 }
 
 #[test]
+fn a_modal_layer_that_is_no_dialog_gives_the_keyboard_back_only_to_what_had_it() {
+    let is_open = Rc::new(Cell::new(None::<State<bool>>));
+    let kept = is_open.clone();
+    let mut ui = screen(component(move |cx: &mut Cx| {
+        let open = cx.state(|| false);
+        kept.set(Some(open));
+        let inside = open.get().then(|| layer("inside", button("in")).modal());
+        column((button("ask").on_click(move || open.set(true)), inside))
+    }));
+    click(&mut ui, "ask");
+    assert_eq!(focused(&ui).as_deref(), Some("in"));
+    is_open.get().unwrap().set(false);
+    ui.frame(1.0);
+    assert_eq!(focused(&ui), None);
+}
+
+#[test]
 fn a_press_outside_a_dialog_closes_it_once_and_does_nothing_else() {
     let mut a = asking();
     click(&mut a.ui, "ask");
@@ -151,79 +168,35 @@ fn a_dialog_is_described_with_its_title_as_its_name() {
     assert!(find(&a.ui, "behind").inert);
 }
 
-#[test]
-fn a_dialog_grows_out_of_the_button_that_opened_it_and_returns_to_it() {
-    let mut a = asking();
-    let from = sides(find(&a.ui, "ask").rect);
-    let mut now = 0.0;
-    click(&mut a.ui, "ask");
-    all_near(&drawn(&mut a.ui, now, RED)[0][..4], &from);
-    let coming = surfaces(&mut a.ui, &mut now);
-    let [x, y, w, h, opacity] = *coming.last().unwrap();
-    assert_eq!((x, w, opacity), (20.0, 360.0, 1.0));
-    assert!((y + h / 2.0 - 130.0).abs() < 0.6, "20 above the middle: {y} and {h}");
-    assert!(coming.len() > 10 && (0..4).all(|i| goes_one_way(coming.iter().map(|s| s[i]))), "{coming:?}");
-    let runs = a.runs.get();
-    a.open.set(false);
-    let going = surfaces(&mut a.ui, &mut now);
-    assert!(going.len() > 10 && (0..4).all(|i| goes_one_way(going.iter().map(|s| s[i]))), "{going:?}");
-    let last = going.last().unwrap();
-    assert!(last[..4].iter().zip(from).all(|(a, b)| (a - b).abs() < 2.0), "{last:?} is not at {from:?}");
-    assert_eq!((drawn(&mut a.ui, now, RED).len(), a.runs.get()), (0, runs + 1), "it is gone, and no frame ran the component");
+/// Whether each of `shots` of a dialog is as wide and high as it is at `rest`, and lower by 14 where it cannot be seen at all.
+fn rises(shots: &[[f32; 5]], rest: [f32; 5]) -> bool {
+    shots.iter().all(|s| s[0] == rest[0] && s[2..4] == rest[2..4] && (s[1] - rest[1] - 14.0 * (1.0 - s[4])).abs() < 0.51)
 }
 
 #[test]
-fn a_dialog_starts_at_its_button_while_something_else_moves() {
-    let mut a = asking();
-    let ask = find(&a.ui, "ask");
-    a.ui.pointer_moved(ask.rect.x + 5.0, ask.rect.y + 5.0);
-    let mut now = 0.0;
-    (0..3).for_each(|_| {
-        now += FRAME;
-        a.ui.frame(now);
-    });
-    assert!(a.ui.needs_frame(), "the button changes its colour");
-    a.ui.activate(ask.id);
-    all_near(&drawn(&mut a.ui, now + FRAME, RED)[0][..4], &sides(ask.rect));
-}
-
-#[test]
-fn a_dialog_opened_by_another_button_on_its_way_back_returns_to_that_one() {
-    let (mut ui, open, _) = with_state(false, |open| {
-        let page = column((button("one"), button("two"), open.then(|| dialog("d", "t").buttons(button("no"))))).gap(60.0);
-        themed(lined(), page)
-    });
-    let mut now = 0.0;
-    click_then(&mut ui, "one", || open.set(true));
-    surfaces(&mut ui, &mut now);
-    open.set(false);
-    let before = (0..6).map(|_| step(&mut ui, &mut now)).last().unwrap();
-    let two = find(&ui, "two");
-    ui.activate(two.id);
-    open.set(true);
-    let after = step(&mut ui, &mut now);
-    assert!((0..4).all(|i| (after[i] - before[i]).abs() < 40.0), "it turns around where it is: {before:?} to {after:?}");
-    surfaces(&mut ui, &mut now);
-    open.set(false);
-    let last = *surfaces(&mut ui, &mut now).last().unwrap();
-    assert!(last[..4].iter().zip(sides(two.rect)).all(|(a, b)| (a - b).abs() < 2.0), "{last:?} is not at {:?}", two.rect);
-}
-
-#[test]
-fn a_dialog_that_no_button_opened_comes_in_the_middle() {
-    let mut a = asking();
-    let mut now = 0.0;
-    click(&mut a.ui, "behind");
-    film(&mut a.ui, &mut now, RED);
-    a.ui.set_focus(Some(find(&a.ui, "behind").id), true);
-    a.ui.press_key(Key::Enter);
-    film(&mut a.ui, &mut now, RED);
-    assert_eq!(a.behind.get(), 2);
-    a.open.set(true);
-    let coming = surfaces(&mut a.ui, &mut now);
-    let end = coming.last().unwrap();
-    assert!(coming.len() > 5 && coming.iter().all(|s| s[..4] == end[..4]), "{coming:?}");
-    assert!(coming[0][4] < 0.2 && end[4] == 1.0 && end[2] == 360.0, "it fades in: {coming:?}");
+fn a_dialog_fades_in_at_its_place_while_it_rises_and_leaves_the_same_way() {
+    for by_button in [true, false] {
+        let mut a = asking();
+        let mut now = 0.0;
+        if by_button {
+            click(&mut a.ui, "ask");
+        } else {
+            a.open.set(true);
+        }
+        let coming = surfaces(&mut a.ui, &mut now);
+        let rest = *coming.last().unwrap();
+        let [x, y, w, h, opacity] = rest;
+        assert_eq!((x, w, opacity), (20.0, 360.0, 1.0));
+        assert!((y + h / 2.0 - 130.0).abs() < 0.6, "20 above the middle: {y} and {h}");
+        assert!(coming.len() > 10 && coming[0][4] < 0.2 && goes_one_way(coming.iter().map(|s| s[4])), "{coming:?}");
+        assert!(rises(&coming, rest), "{coming:?}");
+        let runs = a.runs.get();
+        a.open.set(false);
+        let going = surfaces(&mut a.ui, &mut now);
+        assert!(going.len() > 10 && going.last().unwrap()[4] < 0.05 && goes_one_way(going.iter().map(|s| s[4])), "{going:?}");
+        assert!(rises(&going, rest), "{going:?}");
+        assert_eq!((drawn(&mut a.ui, now, RED).len(), a.runs.get()), (0, runs + 1), "it is gone, and no frame ran the component");
+    }
 }
 
 #[test]
@@ -231,60 +204,31 @@ fn a_dialog_that_closes_on_its_way_turns_around_where_it_is() {
     let mut a = asking();
     let mut now = 0.0;
     click(&mut a.ui, "ask");
-    let before = (0..8).map(|_| step(&mut a.ui, &mut now)).last().unwrap();
-    assert!(before[2] > 100.0 && before[2] < 330.0, "half way: {before:?}");
+    let coming: Vec<_> = (0..8).map(|_| step(&mut a.ui, &mut now)).collect();
+    let before = coming[7];
+    assert!(before[4] > 0.3 && before[4] < 0.95, "half way: {before:?}");
     a.open.set(false);
     let after = step(&mut a.ui, &mut now);
-    assert!((after[2] - before[2]).abs() < 30.0, "{before:?} to {after:?}");
+    assert!((after[4] - before[4]).abs() < 0.1 && (after[1] - before[1]).abs() < 2.0, "{before:?} to {after:?}");
     (0..3).for_each(|_| _ = step(&mut a.ui, &mut now));
     let before = step(&mut a.ui, &mut now);
     a.open.set(true);
     let after = step(&mut a.ui, &mut now);
-    assert!((after[2] - before[2]).abs() < 30.0, "{before:?} to {after:?}");
-    assert_eq!(surfaces(&mut a.ui, &mut now).last().unwrap()[2], 360.0);
+    assert!((after[4] - before[4]).abs() < 0.1 && (after[1] - before[1]).abs() < 2.0, "{before:?} to {after:?}");
+    assert_eq!(surfaces(&mut a.ui, &mut now).last().unwrap()[4], 1.0);
 }
 
 #[test]
-fn what_is_in_a_growing_dialog_is_cut_to_its_rounded_corners_and_nothing_is_at_rest() {
-    let mut a = asking();
-    click(&mut a.ui, "ask");
-    let mut now = 0.0;
-    let inside = |ui: &mut Ui, now: f64| -> (Quad, Quad) {
-        let quads = ui.frame(now).quads.to_vec();
-        let edge = *quads.iter().find(|q| q.params[2] == 0.0 && q.color == RED.0).unwrap();
-        let yes = quads.iter().find(|q| q.color[..3] == DANGER.0[..3]).copied();
-        (edge, yes.unwrap_or(edge))
-    };
-    let mut cut = 0;
-    while a.ui.needs_frame() {
-        now += FRAME;
-        let (edge, yes) = inside(&mut a.ui, now);
-        let [x, y, w, h] = edge.rect;
-        if w >= 360.0 || yes.color == edge.color {
-            continue;
-        }
-        all_near(&yes.clip, &[x, y, x + w, y + h]);
-        assert!((yes.params[3] - edge.params[0]).abs() < 0.01 && yes.params[3] > 11.0, "{} of {}", yes.params[3], edge.params[0]);
-        cut += 1;
-    }
-    assert!(cut > 3, "it was seen on its way");
-    let (edge, yes) = inside(&mut a.ui, now);
-    assert_eq!((yes.params[3], edge.params[0], yes.color[3]), (0.0, 20.0, 1.0), "no cut at rest");
-}
-
-#[test]
-fn the_button_a_dialog_came_out_of_is_away_until_it_is_back() {
+fn the_button_a_dialog_was_opened_with_stays_where_it_is() {
     let mut a = asking();
     let mut now = 0.0;
-    let buttons = |ui: &mut Ui, now: f64| drawn(ui, now, Theme::light().text).iter().filter(|b| b[1] < 5.0).count();
-    assert_eq!(buttons(&mut a.ui, now), 1);
+    let button = |ui: &mut Ui, now: f64| drawn(ui, now, Theme::light().text).iter().filter(|b| b[1] == 0.0 && b[4] == 1.0).count();
     click(&mut a.ui, "ask");
     a.ui.pointer_left();
-    film(&mut a.ui, &mut now, RED);
-    assert_eq!(buttons(&mut a.ui, now), 0);
+    let coming = film_of(&mut a.ui, &mut now, button);
     a.open.set(false);
-    film(&mut a.ui, &mut now, RED);
-    assert_eq!(buttons(&mut a.ui, now), 1);
+    let going = film_of(&mut a.ui, &mut now, button);
+    assert!(coming.len() > 10 && going.len() > 10 && coming.iter().chain(&going).all(|n| *n == 1), "{coming:?} and {going:?}");
 }
 
 #[test]
@@ -295,30 +239,6 @@ fn a_dialog_dims_the_window_by_28_percent() {
     let mut now = 0.0;
     let dims = film_of(&mut a.ui, &mut now, dim);
     assert!(dims[1] > 0.0 && dims[1] < 0.1 && *dims.last().unwrap() == 0.28, "{dims:?}");
-}
-
-#[test]
-fn a_dialog_whose_button_is_gone_returns_to_where_it_was() {
-    let (mut ui, state, _) = with_state((true, false), |(there, open)| {
-        let page = column((there.then(|| button("ask")), open.then(|| dialog("d", "t").buttons(button("no")))));
-        themed(lined(), page)
-    });
-    let mut now = 0.0;
-    let from = sides(find(&ui, "ask").rect);
-    click_then(&mut ui, "ask", || state.set((true, true)));
-    surfaces(&mut ui, &mut now);
-    state.set((false, false));
-    let going = surfaces(&mut ui, &mut now);
-    let last = going.last().unwrap();
-    assert!(last[..4].iter().zip(from).all(|(a, b)| (a - b).abs() < 2.0), "{last:?} is not at {from:?}");
-}
-
-/// Clicks a button and does `then` in place of its handler, before the next frame.
-fn click_then(ui: &mut Ui, label: &str, then: impl FnOnce()) {
-    let id = find(ui, label).id;
-    ui.activate(id);
-    then();
-    ui.frame(0.0);
 }
 
 #[test]
@@ -351,11 +271,139 @@ fn the_text_of_a_dialog_wraps_inside_it_and_takes_the_second_colour() {
     assert!(own.frame(9.0).quads.iter().any(|q| q.params[2] == 1.0 && q.color == RED.0), "one that has a colour keeps it");
 }
 
-type Chosen = Rc<std::cell::RefCell<Vec<usize>>>;
+/// A dialog in a window of 400 by 300, at rest, with where its surface is.
+fn asked(content: impl Fn() -> Element + 'static) -> (Ui, Rect) {
+    let mut ui = screen(component(move |_: &mut Cx| themed(lined(), dialog("title", content()).buttons((button("no"), button("yes"))))));
+    let [x, y, w, h, _] = *film(&mut ui, &mut 0.0, RED).last().unwrap();
+    (ui, Rect { x, y, w, h })
+}
+
+fn title(ui: &Ui) -> Rect {
+    ui.semantics().into_iter().find(|s| s.role == Role::Text && s.label == "title").unwrap().rect
+}
+
+#[test]
+fn a_dialog_that_fits_is_as_high_as_what_is_in_it() {
+    let (mut ui, surface) = asked(|| text("text").into_element());
+    assert_eq!(surface, Rect { x: 20.0, y: 53.0, w: 360.0, h: 22.0 + 27.0 + 6.0 + 21.0 + 20.0 + 36.0 + 22.0 });
+    let content = find(&ui, "text").rect;
+    assert_eq!((title(&ui).y, sides(content), find(&ui, "no").rect.y), (75.0, [42.0, 108.0, 316.0, 21.0], 149.0));
+    ui.scroll_by(200.0, 110.0, 50.0, false);
+    ui.frame(9.0);
+    assert_eq!(find(&ui, "text").rect, content, "nothing scrolls");
+}
+
+fn long() -> String {
+    "a b c ".repeat(400)
+}
+
+#[test]
+fn a_dialog_that_is_taller_than_the_window_scrolls_its_text_between_its_title_and_its_buttons() {
+    let (mut ui, surface) = asked(|| text(long()).into_element());
+    assert!(surface.y == 8.0 && surface.h == 284.0, "it takes the window but for its margin: {surface:?}");
+    let still = |ui: &Ui| [title(ui), find(ui, "no").rect, find(ui, "yes").rect];
+    let before = still(&ui);
+    assert!(before[0].y == 30.0 && before[1..].iter().all(|r| r.y + r.h == 270.0), "{before:?}");
+    let top = find(&ui, &long()).rect.y;
+    assert_eq!(top, 63.0);
+    ui.scroll_by(200.0, 150.0, 100.0, false);
+    ui.frame(9.0);
+    assert_eq!((find(&ui, &long()).rect.y, still(&ui)), (top - 100.0, before));
+    ui.scroll_by(200.0, 150.0, 1e6, false);
+    ui.frame(9.1);
+    let text = find(&ui, &long()).rect;
+    assert_eq!(text.y + text.h, before[1].y - 20.0, "its end can be read");
+    let area = role(&ui, Role::Scroll).unwrap().rect;
+    let glyphs: Vec<_> = ui.frame(9.2).quads.iter().filter(|q| q.color == Theme::light().secondary.0).copied().collect();
+    assert!(glyphs.len() > 50 && glyphs.iter().all(|q| q.clip[1] >= area.y && q.clip[3] <= area.y + area.h), "it is cut there");
+}
+
+#[test]
+fn the_answers_of_a_tall_dialog_stay_in_view_whatever_they_are() {
+    let mut ui = screen(dialog("title", text(long())).buttons((text("which?").grow(1.0), button("no").grow(1.0))));
+    film(&mut ui, &mut 0.0, RED);
+    for name in ["which?", "no"] {
+        let r = find(&ui, name).rect;
+        assert!(r.y > 200.0 && r.y + r.h <= 270.0, "{name}: {r:?}");
+    }
+}
+
+#[test]
+fn the_keyboard_scrolls_a_tall_dialog_from_its_buttons() {
+    let (mut ui, _) = asked(|| text(long()).into_element());
+    assert_eq!(focused(&ui).as_deref(), Some("no"));
+    let before = find(&ui, &long()).rect.y;
+    ui.scroll_step(ScrollStep::Pages(1.0));
+    film(&mut ui, &mut 1.0, RED);
+    let after = find(&ui, &long()).rect.y;
+    assert!(after < before - 50.0, "{before} to {after}");
+}
+
+#[test]
+fn the_mark_of_the_keyboard_is_whole_around_what_is_in_a_dialog() {
+    let (mut ui, _) = asked(|| column((checkbox("one", false), checkbox("two", false))).stretch().into_element());
+    for name in ["one", "two"] {
+        ui.set_focus(Some(find(&ui, name).id), true);
+        let r = find(&ui, name).rect;
+        let ring = *ui.frame(9.0).quads.iter().find(|q| q.color == Theme::light().accent.0).unwrap();
+        let [x, y, w, h] = ring.rect;
+        assert_eq!((x, y, w, h), (r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0));
+        assert!(ring.clip[0] <= x && ring.clip[1] <= y && ring.clip[2] >= x + w && ring.clip[3] >= y + h, "{ring:?}");
+    }
+}
+
+#[test]
+fn keys_do_not_scroll_a_dialog_behind_a_menu_or_another_modal_layer() {
+    let on_top: [fn() -> Element; 2] = [|| menu("sort", [item("i0"), item("i1")]).into_element(), || layer("over", button("ok")).modal().into_element()];
+    for (add, wanted) in on_top.into_iter().zip(["i0", "ok"]) {
+        let (mut ui, _) = asked(move || column((add(), text(long()))).stretch().into_element());
+        if wanted == "i0" {
+            ui.activate(find(&ui, "sort").id);
+        }
+        film(&mut ui, &mut 1.0, RED);
+        assert_eq!(focused(&ui).as_deref(), Some(wanted));
+        let before = find(&ui, &long()).rect.y;
+        ui.scroll_step(ScrollStep::Pages(1.0));
+        film(&mut ui, &mut 9.0, RED);
+        assert_eq!(find(&ui, &long()).rect.y, before, "{wanted} is over it");
+    }
+}
+
+#[test]
+fn keys_do_not_scroll_an_area_that_is_elsewhere() {
+    let beside = || row((button("a"), column(scroll(text(long())).height(100.0)).width(200.0)));
+    for view in [beside().into_element(), layer("plain", beside()).modal().into_element()] {
+        let mut ui = screen(view);
+        ui.set_focus(Some(find(&ui, "a").id), true);
+        let before = find(&ui, &long()).rect.y;
+        ui.scroll_step(ScrollStep::Pages(1.0));
+        film(&mut ui, &mut 1.0, RED);
+        assert_eq!(find(&ui, &long()).rect.y, before);
+    }
+}
+
+#[test]
+fn what_scrolls_in_a_dialog_is_not_put_in_a_second_area() {
+    let (ui, surface) = asked(|| scroll(text(long())).into_element());
+    assert_eq!((surface.h, ui.semantics().iter().filter(|s| s.role == Role::Scroll).count()), (284.0, 1));
+}
+
+#[test]
+fn a_list_in_a_dialog_keeps_its_own_scrolling() {
+    let (mut ui, surface) = asked(|| list(1000, 20.0, |i| text(format!("n{i}"))).into_element());
+    assert_eq!((surface.h, ui.semantics().iter().filter(|s| s.role == Role::Scroll).count()), (284.0, 1));
+    ui.scroll_by(200.0, 150.0, 1e6, false);
+    ui.frame(9.0);
+    let (last, no) = (find(&ui, "n999").rect, find(&ui, "no").rect);
+    assert!(last.y + last.h <= no.y && no.y + no.h == 270.0, "{last:?} and {no:?}");
+    ui.scroll_step(ScrollStep::Start);
+    film(&mut ui, &mut 1.0, RED);
+    assert!(find(&ui, "n0").rect.y >= title(&ui).y + title(&ui).h);
+}
 
 /// A window with a menu of three items, the second of which is chosen if `marked`, and what a person chose.
-fn sorting(marked: bool) -> (Ui, Chosen) {
-    let chosen = Chosen::default();
+fn sorting(marked: bool) -> (Ui, Heard<usize>) {
+    let chosen = Heard::default();
     let c = chosen.clone();
     let ui = screen(component(move |_: &mut Cx| {
         let line = |i: usize, name: &str| {
@@ -634,6 +682,38 @@ fn a_menu_opens_and_closes_over_many_frames_and_turns_around_where_it_is() {
 }
 
 #[test]
+fn what_is_in_a_growing_menu_is_cut_to_its_rounded_corners_and_nothing_is_at_rest() {
+    let (mut ui, _) = sorting(false);
+    open_menu(&mut ui, "sort");
+    let mut now = 0.0;
+    let ink = Theme::light().text.0;
+    let shot = |ui: &mut Ui, now: f64| -> (Quad, Vec<Quad>) {
+        let quads = ui.frame(now).quads.to_vec();
+        let edge = quads.iter().position(|q| q.params[2] == 0.0 && q.color[..3] == RED.0[..3]).unwrap();
+        (quads[edge], quads[edge..].iter().filter(|q| q.params[2] == 1.0 && q.color[..3] == ink[..3]).copied().collect())
+    };
+    let mut cut = 0;
+    while ui.needs_frame() {
+        now += FRAME;
+        let (edge, names) = shot(&mut ui, now);
+        let [x, y, w, h] = edge.rect;
+        if w >= 190.0 || names.is_empty() {
+            continue;
+        }
+        for name in names {
+            let [left, top, right, bottom] = name.clip;
+            assert!(left >= x && top >= y && right <= x + w && bottom <= y + h, "{:?} is not in {:?}", name.clip, edge.rect);
+            assert!(name.params[3] > 5.0, "the corners cut it: {}", name.params[3]);
+        }
+        cut += 1;
+    }
+    assert!(cut > 3, "it was seen on its way");
+    let (edge, names) = shot(&mut ui, now);
+    assert_eq!((edge.params[0], names.len()), (14.0, 3));
+    assert!(names.iter().all(|q| q.params[3] == 0.0), "no cut at rest");
+}
+
+#[test]
 fn with_reduced_motion_a_menu_is_there_and_gone_at_once() {
     let (mut ui, _) = sorting(false);
     ui.set_reduced_motion(true);
@@ -677,29 +757,34 @@ fn a_press_in_a_menu_leaves_it_the_keyboard_and_one_elsewhere_takes_it_away() {
 }
 
 #[test]
-fn a_dialog_that_an_item_opens_grows_out_of_the_button_of_its_menu() {
-    let mut ui = screen(component(move |cx: &mut Cx| {
-        let open = cx.state(|| false);
-        let question = open.get().then(|| dialog("d", "t").buttons(button("no").on_click(move || open.set(false))));
-        themed(lined(), column((column(None::<&str>).padding(30.0), menu("m", [item("ask").on_choose(move || open.set(true))]), question)))
-    }));
-    open_menu(&mut ui, "m");
-    let mut now = 0.0;
-    surfaces(&mut ui, &mut now);
-    let from = find(&ui, "m").rect;
-    ui.press_key(Key::Enter);
-    now += FRAME;
-    let found = drawn(&mut ui, now, RED);
-    assert!(found.iter().any(|s| s[..4].iter().zip(sides(from)).all(|(a, b)| (a - b).abs() < 0.6)), "{found:?} has nothing at {from:?}");
-    assert_eq!(focused(&ui).as_deref(), Some("no"));
-    press(&mut ui, Key::Enter);
-    assert_eq!(focused(&ui).as_deref(), Some("m"), "the keyboard goes back to the button of the menu");
+fn a_dialog_that_an_item_opens_gives_the_keyboard_back_to_the_button_of_its_menu() {
+    for by_pointer in [true, false] {
+        let mut ui = screen(component(move |cx: &mut Cx| {
+            let open = cx.state(|| false);
+            let question = open.get().then(|| dialog("d", "t").buttons(button("no").on_click(move || open.set(false))));
+            column((menu("m", [item("ask").on_choose(move || open.set(true))]), question))
+        }));
+        if by_pointer {
+            click(&mut ui, "m");
+            click(&mut ui, "ask");
+        } else {
+            open_menu(&mut ui, "m");
+            press(&mut ui, Key::Enter);
+        }
+        assert_eq!(focused(&ui).as_deref(), Some("no"));
+        press(&mut ui, Key::Enter);
+        assert_eq!(focused(&ui).as_deref(), Some("m"));
+    }
 }
 
 /// Two buttons with a tooltip and one without, in the middle of the window, without any movement.
 fn explained() -> Ui {
+    explained_in(Theme::light())
+}
+
+fn explained_in(theme: Theme) -> Ui {
     let line = row((button("a").tooltip("first"), button("b").tooltip("second one"), button("c"))).gap(20.0);
-    let mut ui = screen(column(line).center().fill());
+    let mut ui = screen(themed(theme, column(line).center().fill()));
     ui.set_reduced_motion(true);
     ui
 }
@@ -775,31 +860,33 @@ fn a_tooltip_goes_on_to_a_neighbour_at_once() {
 
 #[test]
 fn a_tooltip_stays_under_the_pointer_and_goes_a_moment_after_it() {
-    let mut ui = explained();
-    rest_on(&mut ui, 1.0, "a");
-    ui.frame(1.35);
-    let (owner, shown) = (find(&ui, "a").rect, find(&ui, "first").rect);
-    ui.pointer_moved(owner.x + owner.w / 2.0, owner.y - 4.0);
-    ui.frame(1.5);
-    ui.frame(9.0);
-    assert!(tip(&ui).is_some(), "it can be reached slowly over the gap");
-    ui.pointer_moved(shown.x + 3.0, shown.y + 3.0);
-    ui.frame(10.0);
-    ui.frame(20.0);
-    assert_eq!((tip(&ui).as_deref(), ui.wake_at()), (Some("first"), None));
-    ui.pointer_moved(shown.x + 3.0, shown.y - 30.0);
-    assert!(ui.needs_frame());
-    ui.frame(21.0);
-    assert_eq!((tip(&ui).is_some(), ui.wake_at()), (true, Some(21.09)));
-    ui.pointer_moved(shown.x + 3.0, shown.y + 3.0);
-    ui.frame(21.05);
-    ui.frame(22.0);
-    assert!(tip(&ui).is_some(), "coming back in time keeps it");
-    ui.pointer_left();
-    assert!(ui.needs_frame());
-    ui.frame(23.0);
-    ui.frame(23.09);
-    assert_eq!((tip(&ui), ui.needs_frame(), ui.wake_at()), (None, false, None));
+    for theme in [Theme::light(), pointed()] {
+        let mut ui = explained_in(theme);
+        rest_on(&mut ui, 1.0, "a");
+        ui.frame(1.35);
+        let (owner, shown) = (find(&ui, "a").rect, find(&ui, "first").rect);
+        ui.pointer_moved(owner.x + owner.w / 2.0, owner.y - 4.0);
+        ui.frame(1.5);
+        ui.frame(9.0);
+        assert!(tip(&ui).is_some(), "it can be reached slowly over the gap");
+        ui.pointer_moved(shown.x + 3.0, shown.y + 3.0);
+        ui.frame(10.0);
+        ui.frame(20.0);
+        assert_eq!((tip(&ui).as_deref(), ui.wake_at()), (Some("first"), None));
+        ui.pointer_moved(shown.x + 3.0, shown.y - 30.0);
+        assert!(ui.needs_frame());
+        ui.frame(21.0);
+        assert_eq!((tip(&ui).is_some(), ui.wake_at()), (true, Some(21.09)));
+        ui.pointer_moved(shown.x + 3.0, shown.y + 3.0);
+        ui.frame(21.05);
+        ui.frame(22.0);
+        assert!(tip(&ui).is_some(), "coming back in time keeps it");
+        ui.pointer_left();
+        assert!(ui.needs_frame());
+        ui.frame(23.0);
+        ui.frame(23.09);
+        assert_eq!((tip(&ui), ui.needs_frame(), ui.wake_at()), (None, false, None));
+    }
 }
 
 #[test]
@@ -889,14 +976,41 @@ fn a_tooltip_is_described_and_its_owner_refers_to_it() {
 
 #[test]
 fn every_control_that_takes_the_keyboard_can_have_a_tooltip() {
-    let mut ui = screen(column((button("a").tooltip("1"), checkbox("b", false).tooltip("2"), input("c", "").tooltip("3"), menu("d", [item("e")]).tooltip("4"))));
+    let mut ui = screen(column((
+        button("a").tooltip("1"),
+        checkbox("b", false).tooltip("2"),
+        input("c", "").tooltip("3"),
+        menu("d", [item("e")]).tooltip("4"),
+        tabs("f", ["g"], 0, |_| "h").tooltip("5"),
+    )));
     let mut seen = Vec::new();
-    for i in 0..4 {
+    for i in 0..5 {
         ui.move_focus(false);
         ui.frame(f64::from(i));
         seen.extend(tip(&ui));
     }
-    assert_eq!(seen, ["1", "2", "3", "4"]);
+    assert_eq!(seen, ["1", "2", "3", "4", "5"]);
+}
+
+#[test]
+fn the_tooltip_of_tabs_belongs_to_the_whole_row() {
+    let mut ui = screen(column((tabs("row", ["one", "two"], 0, |_| "h").tooltip("why"), button("after"))).padding(60.0));
+    ui.set_reduced_motion(true);
+    rest_on(&mut ui, 1.0, "one");
+    ui.frame(1.2);
+    rest_on(&mut ui, 1.3, "two");
+    assert_eq!(ui.wake_at(), Some(1.35), "going on to another name does not start again");
+    ui.frame(1.35);
+    let (shown, row) = (find(&ui, "why"), find(&ui, "row"));
+    near(shown.rect.x + shown.rect.w / 2.0, row.rect.x + row.rect.w / 2.0);
+    assert_eq!((row.tooltip, row.description.as_str(), find(&ui, "two").tooltip), (Some(shown.id), "why", None));
+    rest_on(&mut ui, 1.4, "one");
+    ui.frame(9.0);
+    assert_eq!((tip(&ui).as_deref(), ui.wake_at()), (Some("why"), None));
+    click(&mut ui, "two");
+    ui.frame(10.0);
+    ui.frame(20.0);
+    assert_eq!((tip(&ui), find(&ui, "two").on), (None, Some(true)), "a press takes it away");
 }
 
 /// Where the tooltip is drawn, with its opacity.
@@ -923,6 +1037,138 @@ fn one_tooltip_fades_in_and_travels_between_neighbours() {
     let mut leaving = film_of(&mut ui, &mut now, |ui, now| (tips(ui, now), tip(ui)));
     assert!(leaving.len() > 5 && leaving.iter().all(|(_, described)| described.is_none()), "{leaving:?}");
     assert!(leaving.pop().unwrap().0.is_empty());
+}
+
+const ARROW: f32 = 5.0;
+
+fn pointed() -> Theme {
+    Theme { tooltip_arrow: ARROW, ..Theme::light() }
+}
+
+/// The box around the ink of each arrow of a tooltip, where no other glyph has the colour of text. Ink that is cut away does not count.
+fn arrows(ui: &mut Ui, now: f64) -> Vec<Rect> {
+    inks(ui, now).into_iter().map(|(around, _)| around).collect()
+}
+
+/// The box around the ink of each arrow, and how much more of that is in its lower half than in its upper one.
+fn inks(ui: &mut Ui, now: f64) -> Vec<(Rect, i32)> {
+    let frame = ui.frame(now);
+    let ink = |q: &Quad| {
+        let [left, top, right, bottom] = q.clip;
+        let [u, v, w, h] = q.uv.map(|at| (at * ATLAS_SIZE as f32).round() as usize);
+        let at = |x: usize, y: usize| (q.rect[0] + (x as f32 + 0.5) / 2.0, q.rect[1] + (y as f32 + 0.5) / 2.0);
+        let is_ink = |x: usize, y: usize| frame.atlas[(v + y) * ATLAS_SIZE + u + x] > 100;
+        let seen = (0..w).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|(x, y)| is_ink(*x, *y)).map(|(x, y)| at(x, y));
+        let seen: Vec<_> = seen.filter(|(x, y)| *x > left && *x < right && *y > top && *y < bottom).collect();
+        let ends = |d: fn(&(f32, f32)) -> f32| seen.iter().map(d).fold([f32::MAX, f32::MIN], |[a, b], v| [a.min(v), b.max(v)]);
+        let ([x0, x1], [y0, y1]) = (ends(|p| p.0), ends(|p| p.1));
+        let lower: i32 = seen.iter().map(|p| if p.1 > (y0 + y1) / 2.0 { 1 } else { -1 }).sum();
+        (!seen.is_empty()).then_some((Rect { x: x0 - 0.25, y: y0 - 0.25, w: x1 - x0 + 0.5, h: y1 - y0 + 0.5 }, lower))
+    };
+    frame.quads.iter().filter(|q| q.params[2] == 1.0 && q.color[..3] == Theme::light().text.0[..3]).filter_map(ink).collect()
+}
+
+#[track_caller]
+fn is_near(a: f32, b: f32) {
+    assert!((a - b).abs() <= 0.51, "{a} is not {b}");
+}
+
+#[test]
+fn a_tooltip_has_an_arrow_only_where_the_theme_asks_for_one() {
+    let mut ui = explained();
+    ui.move_focus(false);
+    ui.frame(1.0);
+    assert_eq!((tip(&ui).as_deref(), arrows(&mut ui, 1.1)), (Some("first"), vec![]));
+}
+
+#[test]
+fn the_arrow_of_a_tooltip_points_at_the_middle_of_its_owner_from_the_side_it_is_on() {
+    let long = "a tooltip that is a good deal wider than its button is";
+    for (from_left, from_top, under) in [(150.0, 100.0, false), (30.0, 100.0, false), (150.0, 0.0, true), (30.0, 0.0, true)] {
+        let space = |w: f32, h: f32| column(None::<&str>).padding(h / 2.0).width(w);
+        let mut ui = screen(themed(pointed(), column((space(1.0, from_top), row((space(from_left, 0.0), button("a").tooltip(long)))))));
+        ui.set_reduced_motion(true);
+        ui.move_focus(false);
+        ui.frame(1.0);
+        let (owner, shown) = (find(&ui, "a").rect, role(&ui, Role::Tooltip).unwrap().rect);
+        let [(arrow, lower)] = inks(&mut ui, 1.1)[..] else { panic!("there is one") };
+        assert!(if under { lower > 20 } else { lower < -20 }, "its wide side is at the tooltip: {lower}");
+        is_near(arrow.x + arrow.w / 2.0, owner.x + owner.w / 2.0);
+        assert!(arrow.w >= 2.0 * ARROW - 2.0 && arrow.w <= 2.0 * ARROW + 0.5, "{arrow:?}");
+        if under {
+            is_near(arrow.y + arrow.h, shown.y);
+            is_near(arrow.h, ARROW);
+            assert!(shown.y - owner.y - owner.h == 8.0 && arrow.y > owner.y + owner.h, "{arrow:?} and {owner:?}");
+        } else {
+            is_near(arrow.y, shown.y + shown.h);
+            is_near(arrow.h, ARROW);
+            assert!(owner.y - shown.y - shown.h == 8.0 && arrow.y + arrow.h < owner.y, "{arrow:?} and {owner:?}");
+        }
+    }
+}
+
+#[test]
+fn the_arrow_of_a_tooltip_stays_between_its_round_corners() {
+    for at_end in [false, true] {
+        let long = "a tooltip that is a good deal wider than its button is";
+        let line = column(button("i").tooltip(long)).align_cross(if at_end { Align::End } else { Align::Start }).align_main(Align::Center).fill();
+        let mut ui = screen(themed(pointed(), line));
+        ui.set_reduced_motion(true);
+        ui.move_focus(false);
+        ui.frame(1.0);
+        let (owner, shown) = (find(&ui, "i").rect, role(&ui, Role::Tooltip).unwrap().rect);
+        let [arrow] = arrows(&mut ui, 1.1)[..] else { panic!("there is one") };
+        let middle = if at_end { shown.x + shown.w - 9.0 - ARROW } else { shown.x + 9.0 + ARROW };
+        is_near(arrow.x + arrow.w / 2.0, middle);
+        let wanted = owner.x + owner.w / 2.0;
+        assert!(if at_end { wanted > middle } else { wanted < middle }, "the owner is further out: {owner:?} and {shown:?}");
+    }
+}
+
+#[test]
+fn the_arrow_goes_along_when_a_tooltip_travels() {
+    let line = row((button("a").tooltip("first"), button("b").tooltip("a tooltip that is a good deal wider than its button is"))).gap(150.0);
+    let mut ui = screen(themed(pointed(), column(line).padding(60.0)));
+    ui.move_focus(false);
+    let mut now = 1.0;
+    let both = |ui: &mut Ui, now: f64| (tips(ui, now), arrows(ui, now));
+    let coming = film_of(&mut ui, &mut now, both);
+    let first = coming.last().unwrap().1[0];
+    is_near(first.x + first.w / 2.0, find(&ui, "a").rect.x + find(&ui, "a").rect.w / 2.0);
+    ui.move_focus(false);
+    let going = film_of(&mut ui, &mut now, both);
+    assert!(going.len() > 5 && going.iter().all(|(body, arrow)| body.len() == 1 && arrow.len() == 1), "{going:?}");
+    assert!(goes_one_way(going.iter().map(|(_, arrow)| arrow[0].x)), "{going:?}");
+    for (body, arrow) in &going {
+        let (body, arrow) = (body[0], arrow[0]);
+        assert!(arrow.x >= body[0] + 8.0 && arrow.x + arrow.w <= body[0] + body[2] - 8.0, "{arrow:?} is not between the corners of {body:?}");
+        is_near(arrow.y, body[1] + body[3]);
+    }
+    let last = going.last().unwrap().1[0];
+    is_near(last.x + last.w / 2.0, find(&ui, "b").rect.x + find(&ui, "b").rect.w / 2.0);
+}
+
+#[test]
+fn the_arrow_goes_in_on_one_side_and_out_on_the_other_when_a_tooltip_changes_sides() {
+    let space = |h: f32| column(None::<&str>).padding(h / 2.0);
+    let mut ui = screen(themed(pointed(), column((button("top").tooltip("first"), space(120.0), button("low").tooltip("second")))));
+    ui.move_focus(false);
+    let mut now = 1.0;
+    film(&mut ui, &mut now, RED);
+    ui.move_focus(false);
+    let reach = |ui: &mut Ui, now: f64| {
+        let (body, arrows) = (tips(ui, now)[0], arrows(ui, now));
+        assert!(arrows.len() < 2, "{arrows:?}");
+        arrows.first().map_or(0.0, |a| {
+            let is_under = a.y > body[1] + 14.0;
+            is_near(if is_under { a.y } else { a.y + a.h }, if is_under { body[1] + body[3] } else { body[1] });
+            if is_under { a.h } else { -a.h }
+        })
+    };
+    let reached = film_of(&mut ui, &mut now, reach);
+    assert!(goes_one_way(reached.iter().copied()) && reached.windows(2).all(|p| p[1] - p[0] < 3.0), "{reached:?}");
+    is_near(*reached.last().unwrap(), ARROW);
+    assert!(reached[0] < -2.0, "{reached:?}");
 }
 
 #[test]
@@ -1088,7 +1334,7 @@ fn only_the_edge_of_an_older_toast_is_drawn() {
 #[test]
 fn only_the_newest_toast_takes_the_pointer_and_tab() {
     let (mut ui, toasts) = noticing();
-    let ran = Chosen::default();
+    let ran = Heard::default();
     ui.set_reduced_motion(true);
     for i in 0..2 {
         let ran = ran.clone();
@@ -1106,6 +1352,92 @@ fn only_the_newest_toast_takes_the_pointer_and_tab() {
     assert_eq!((front.len(), front[0][1], front[0][2]), (1, 224.0, 320.0), "the one behind it comes to the front");
     click(&mut ui, "u0");
     assert_eq!((ran.borrow().clone(), notices(&ui).len()), (vec![1, 0], 0));
+}
+
+/// Shows a notice with a button called after it, and keeps what was undone.
+fn show_undoable(toasts: Toasts, undone: &Heard<String>, name: &str) {
+    let (undone, own) = (undone.clone(), name.to_string());
+    toasts.show(toast(name).action(format!("undo {name}"), move || undone.borrow_mut().push(own.clone())));
+}
+
+#[test]
+fn a_toast_that_has_the_keyboard_stays_in_front_and_a_newer_one_comes_in_behind_it() {
+    let (mut ui, toasts) = noticing();
+    let undone = Heard::default();
+    ui.set_reduced_motion(true);
+    show_undoable(toasts, &undone, "a");
+    ui.frame(1.0);
+    ui.set_focus(Some(find(&ui, "undo a").id), true);
+    let ring = |ui: &mut Ui, now: f64| drawn(ui, now, Theme::light().accent).len();
+    let alone = ring(&mut ui, 1.1);
+    show_undoable(toasts, &undone, "b");
+    let front = [40.0, 224.0, 320.0, 50.0, 1.0];
+    let stack = drawn(&mut ui, 1.2, RED);
+    assert!(stack.len() == 2 && stack[1] == front && stack[0][1] == 213.0 && stack[0][2] < 320.0, "{stack:?}");
+    assert_eq!((ring(&mut ui, 1.3), focused(&ui).as_deref()), (alone, Some("undo a")), "it can be seen where the keyboard is");
+    assert_eq!((find(&ui, "undo a").stop, find(&ui, "undo b").stop), (false, true), "Tab goes on to the newer one");
+    let r = find(&ui, "undo a").rect;
+    let (x, y) = (r.x + 5.0, r.y + 5.0);
+    ui.set_focus(Some(find(&ui, "page").id), true);
+    let stack = drawn(&mut ui, 1.4, RED);
+    assert!(stack.len() == 2 && stack[1] == front && stack[0][1] == 213.0, "{stack:?}");
+    click_at(&mut ui, 1.5, x, y);
+    assert_eq!(undone.borrow().clone(), ["b"], "the newest is in front again");
+    show_undoable(toasts, &undone, "c");
+    ui.frame(1.6);
+    ui.set_focus(Some(find(&ui, "undo a").id), true);
+    ui.frame(1.7);
+    click_at(&mut ui, 1.8, x, y);
+    assert_eq!(undone.borrow().clone(), ["b", "a"], "the pointer gets the one it sees");
+}
+
+#[test]
+fn the_fifth_toast_sends_the_oldest_away_that_has_not_the_keyboard() {
+    let (mut ui, toasts) = noticing();
+    ui.set_reduced_motion(true);
+    toasts.show(toast("a").action("undo", || ()));
+    ui.frame(1.0);
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    for (i, name) in ["b", "c", "d", "e"].into_iter().enumerate() {
+        toasts.show(name);
+        ui.frame(1.1 + i as f64 / 10.0);
+    }
+    assert_eq!((notices(&ui).join(""), focused(&ui).as_deref()), ("acde".to_string(), Some("undo")));
+}
+
+#[test]
+fn a_toast_behind_takes_on_the_height_of_the_one_in_front() {
+    let (mut ui, toasts) = noticing();
+    ui.set_reduced_motion(true);
+    toasts.show(toast("a b c ".repeat(20)).action("undo", || ()));
+    ui.frame(1.0);
+    let high = drawn(&mut ui, 1.1, RED)[0][3];
+    assert!(high > 60.0, "it has more than one line: {high}");
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    toasts.show("b");
+    ui.frame(1.2);
+    let stack = drawn(&mut ui, 1.3, RED);
+    assert_eq!((stack.len(), stack[0][3], stack[1][3]), (2, high, high), "{stack:?}");
+}
+
+#[test]
+fn a_toast_behind_the_one_with_the_keyboard_comes_up_and_changes_places_with_it() {
+    let (mut ui, toasts) = noticing();
+    let mut now = 1.0;
+    toasts.show(toast("a").action("undo", || ()));
+    film(&mut ui, &mut now, RED);
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    toasts.show("b");
+    let both = |ui: &mut Ui, now: f64| drawn(ui, now, RED);
+    let coming = film_of(&mut ui, &mut now, both);
+    let front = [40.0, 224.0, 320.0, 50.0, 1.0];
+    assert!(coming.len() > 10 && coming.iter().all(|s| *s.last().unwrap() == front), "the one in front does not move: {coming:?}");
+    let behind: Vec<_> = coming.iter().filter(|s| s.len() == 2).map(|s| s[0]).collect();
+    assert!(behind.iter().all(|s| s[2] == behind[0][2]) && behind[0][2] < 310.0 && goes_one_way(behind.iter().map(|s| s[1])), "{behind:?}");
+    ui.set_focus(None, false);
+    let swapping = film_of(&mut ui, &mut now, both);
+    assert!(swapping.len() > 10 && swapping.iter().all(|s| s.len() == 2 && s[1][2] >= s[0][2]), "the wider one is in front all the way: {swapping:?}");
+    assert_eq!(swapping.last().unwrap()[1], front);
 }
 
 #[test]

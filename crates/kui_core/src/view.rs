@@ -287,6 +287,8 @@ pub struct Flex {
     pub(crate) cross: Align,
     pub(crate) fill: bool,
     pub(crate) grow: f32,
+    /// Whether it gets its space after all that take no share, and no more of it than its content needs.
+    pub(crate) yields: bool,
     pub(crate) stretch: bool,
     pub(crate) width: Option<f32>,
     pub(crate) max_width: f32,
@@ -298,6 +300,8 @@ pub struct Flex {
     pub(crate) press: Option<Press>,
     /// Whether a highlight slides to the child that has the keyboard.
     pub(crate) highlight: bool,
+    /// Whether the keyboard starts in it when the modal layer it is in opens.
+    pub(crate) starts: bool,
     pub(crate) children: Vec<Element>,
 }
 
@@ -312,6 +316,7 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         cross: Align::Start,
         fill: false,
         grow: 0.0,
+        yields: false,
         stretch: false,
         width: None,
         max_width: f32::INFINITY,
@@ -321,6 +326,7 @@ fn flex(axis: Axis, children: impl Children) -> Flex {
         raised: false,
         press: None,
         highlight: false,
+        starts: false,
         children: out,
     }
 }
@@ -573,6 +579,7 @@ pub struct Tabs {
     chosen: usize,
     content: Rc<dyn Fn(usize) -> Element>,
     on_change: Option<Rc<dyn Fn(usize)>>,
+    tooltip: Option<String>,
 }
 
 /// A row of `names` to choose from, with `content` for the chosen one below it. `label` is what a screen reader calls the row.
@@ -585,13 +592,19 @@ pub struct Tabs {
 /// Without it, it keeps its own choice and `chosen` is where it starts. Past the end, the last one is chosen.
 pub fn tabs<V: View>(label: impl Into<String>, names: impl IntoIterator<Item: Into<String>>, chosen: usize, content: impl Fn(usize) -> V + 'static) -> Tabs {
     let names = names.into_iter().map(Into::into).collect();
-    Tabs { label: label.into(), names, chosen, content: Rc::new(move |i| content(i).into_element()), on_change: None }
+    Tabs { label: label.into(), names, chosen, content: Rc::new(move |i| content(i).into_element()), on_change: None, tooltip: None }
 }
 
 impl Tabs {
     /// Runs with the place of the new tab, counted from 0, when a person chooses it.
     pub fn on_change(mut self, action: impl Fn(usize) + 'static) -> Self {
         self.on_change = Some(Rc::new(action));
+        self
+    }
+
+    /// Explains the whole row in one line of text, for a pointer that rests on any of its names and for the keyboard.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 }
@@ -645,6 +658,7 @@ impl Tabs {
         });
         let on_choose = self.on_change.clone().unwrap_or_else(|| Rc::new(move |own| kept.update(move |kept| kept.set(Shown { own, ..kept.get() }))));
         let list = plain(Kind::TabList(TabList { label: self.label.clone(), names: self.names.clone(), chosen: shown, on_choose }));
+        let list = Element { tooltip: self.tooltip.clone(), ..list };
         let panel = self.names.get(shown).map(|name| {
             let mut panel = keyed(shown, plain(Kind::TabPanel(name.clone(), Box::new((self.content)(shown)))));
             panel.look.appear = motion;
@@ -809,6 +823,10 @@ pub struct Layer {
     pub(crate) child: Option<Box<Element>>,
     pub(crate) placement: Placement,
     pub(crate) modal: bool,
+    /// How dark the rest of the window is behind a modal one.
+    pub(crate) backdrop: f32,
+    /// How far over the middle of the window it is.
+    pub(crate) lift: f32,
     pub(crate) on_dismiss: Option<Rc<dyn Fn()>>,
 }
 
@@ -816,7 +834,17 @@ pub struct Layer {
 /// It fades in and out, unless [`appear`](View::appear) gives it another motion.
 /// `label` is what a screen reader calls it.
 pub fn layer(label: impl Into<String>, view: impl View) -> Layer {
-    Layer { kind: LayerKind::Plain, fit: None, label: label.into(), child: Some(Box::new(view.into_element())), placement: Placement::Center, modal: false, on_dismiss: None }
+    Layer {
+        kind: LayerKind::Plain,
+        fit: None,
+        label: label.into(),
+        child: Some(Box::new(view.into_element())),
+        placement: Placement::Center,
+        modal: false,
+        backdrop: 0.45,
+        lift: 0.0,
+        on_dismiss: None,
+    }
 }
 
 impl Layer {

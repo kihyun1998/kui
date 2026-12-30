@@ -5,10 +5,17 @@ use crate::{
     state::{Cx, State},
     theme::{Paint, Token},
     tick::Mark,
-    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Press, PressKind, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
+    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Motion, Press, PressKind, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
 };
 
 const DIALOG_WIDTH: f32 = 360.0;
+const DIALOG_PADDING: f32 = 22.0;
+/// How much of the space over and under its content scrolls with that, so that the mark of the keyboard is not cut.
+const DIALOG_ROOM: f32 = 4.0;
+const DIALOG_BACKDROP: f32 = 0.28;
+const DIALOG_LIFT: f32 = 20.0;
+/// How far below its place a dialog starts.
+const DIALOG_RISE: f32 = 14.0;
 /// The least and the most width of a menu, <https://github.com/kihyun1998/kui/issues/4>.
 const MENU_WIDTH: [f32; 2] = [190.0, 280.0];
 const MENU_PADDING: f32 = 5.0;
@@ -29,8 +36,9 @@ pub struct Dialog {
 
 /// Asks something in front of the rest of the window, which waits until it is gone. `title` is also what a screen reader calls it.
 ///
-/// It is there while the app writes it, as a [`layer`] is. It grows out of the button that was pressed for it and
-/// returns to it, and comes and goes in the middle when no button was. Plain text as `content` takes the second colour.
+/// It is there while the app writes it, as a [`layer`] is. It fades in while it rises to its place, a little over the
+/// middle of the window, and leaves the same way. Plain text as `content` takes the second colour. Where the window is
+/// not high enough, the content scrolls between the title and the answers.
 pub fn dialog(title: impl Into<String>, content: impl View) -> Dialog {
     let mut content = content.into_element();
     if let Kind::Text(text) = &mut content.kind
@@ -58,12 +66,22 @@ impl Dialog {
 
 impl View for Dialog {
     fn into_element(self) -> Element {
-        let title = text(self.title.clone()).size(18.0).weight(Weight::Semibold);
-        let words = column((title, self.content)).gap(6.0).stretch();
-        let surface = card((words, row(self.buttons).gap(8.0).align_main(Align::End))).padding(22.0).gap(20.0).stretch();
+        let mut title = column(text(self.title.clone()).size(18.0).weight(Weight::Semibold)).stretch();
+        title.padding = [DIALOG_PADDING, 0.0];
+        let scrolls = matches!(self.content.kind, Kind::Scroll(_) | Kind::List(_));
+        let mut content = column(self.content).stretch();
+        content.padding = [DIALOG_PADDING, DIALOG_ROOM];
+        let content = if scrolls { content.into_element() } else { scroll(content).into_element() };
+        let mut words = column((title, content)).gap(6.0 - DIALOG_ROOM).stretch();
+        words.yields = true;
+        let mut answers = row(self.buttons).gap(8.0).align_main(Align::End);
+        (answers.padding, answers.starts) = ([DIALOG_PADDING, 0.0], true);
+        let mut surface = card((words, answers)).gap(20.0 - DIALOG_ROOM).stretch();
+        surface.padding = [0.0, DIALOG_PADDING];
         let mut layer = layer(self.title, surface).modal();
         (layer.kind, layer.fit, layer.on_dismiss) = (LayerKind::Dialog, Some([DIALOG_WIDTH; 2]), self.on_dismiss);
-        layer.into_element()
+        (layer.backdrop, layer.lift) = (DIALOG_BACKDROP, DIALOG_LIFT);
+        layer.appear(Motion::slide(0.0, DIALOG_RISE))
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 50.0;
 const RADIUS: f32 = 15.0;
-/// How far the newest is from the bottom of the window, and all are from its sides at least.
+/// How far the one in front is from the bottom of the window, and all are from its sides at least.
 const BOTTOM: f32 = 26.0;
 const WINDOW_MARGIN: f32 = 8.0;
 /// How long one stays, in seconds.
@@ -91,10 +91,10 @@ pub struct Toasts {
 }
 
 impl Toasts {
-    /// Shows a notice in front of those already there.
+    /// Shows a notice in front of those already there, or behind the one whose button has the keyboard.
     ///
     /// It leaves after 4.5 seconds, which start again after the pointer or the keyboard was on it. A person can also
-    /// push it aside. The fifth sends the oldest away.
+    /// push it aside. The fifth sends the oldest away that has not the keyboard.
     pub fn show(self, toast: impl Into<Toast>) {
         let toast = toast.into();
         self.queue.update(move |queue| queue.get_mut().push(toast));
@@ -120,10 +120,12 @@ pub(crate) struct Toaster {
     pub toasts: Toasts,
     pub cell: Option<Cell>,
     shown: Vec<Shown>,
-    /// How high the newest is, which the others take on behind it.
+    /// How high the one in front is, which the others take on behind it.
     height: Glide<1>,
     /// The one under the pointer, as of the last frame.
     pub pointed: Option<NodeId>,
+    /// The one with the keyboard, which stays in front of newer ones.
+    pub keyboard: Option<NodeId>,
     /// What had the keyboard before it went to a toast.
     pub before: Option<NodeId>,
 }
@@ -131,7 +133,7 @@ pub(crate) struct Toaster {
 impl Toaster {
     pub fn new(id: NodeId) -> Self {
         let (queue, cell) = State::owned(id, RefCell::default());
-        Self { id, toasts: Toasts { queue }, cell: Some(cell), shown: Vec::new(), height: Glide::default(), pointed: None, before: None }
+        Self { id, toasts: Toasts { queue }, cell: Some(cell), shown: Vec::new(), height: Glide::default(), pointed: None, keyboard: None, before: None }
     }
 
     /// Takes out what waits to be shown.
@@ -145,13 +147,23 @@ impl Toaster {
         x.jump([0.0]);
         self.shown.push(Shown { id, text, leaves_at: None, leaving: false, seen: Spring::new(0.0, 1.0), depth: Spring::default(), x });
         self.stack();
-        self.staying().rev().nth(MOST).map(|(id, _)| id)
+        self.shown.last_mut().into_iter().for_each(|added| added.depth.value = added.depth.target);
+        let oldest = self.staying().map(|(id, _)| id).find(|id| self.keyboard != Some(*id));
+        oldest.filter(|_| self.staying().count() > MOST)
     }
 
     fn stack(&mut self) {
-        for (depth, shown) in self.shown.iter_mut().rev().filter(|s| !s.leaving).enumerate() {
+        let front = self.front();
+        let (first, behind): (Vec<_>, Vec<_>) = self.shown.iter_mut().rev().filter(|s| !s.leaving).partition(|s| Some(s.id) == front);
+        for (depth, shown) in first.into_iter().chain(behind).enumerate() {
             shown.depth.target = depth as f32;
         }
+    }
+
+    /// Tells which one has the keyboard, if any.
+    pub fn give_keyboard(&mut self, id: Option<NodeId>) {
+        self.keyboard = id;
+        self.stack();
     }
 
     /// Those that do not leave, with what they say.
@@ -165,6 +177,18 @@ impl Toaster {
 
     pub fn newest(&self) -> Option<NodeId> {
         self.staying().next_back().map(|(id, _)| id)
+    }
+
+    /// The one in front of the others, which takes the pointer.
+    pub fn front(&self) -> Option<NodeId> {
+        self.keyboard.or(self.newest())
+    }
+
+    /// Each with its place in the list, the one in front last.
+    pub fn back_to_front(&self) -> Vec<(usize, NodeId)> {
+        let mut all: Vec<_> = self.shown.iter().enumerate().collect();
+        all.sort_by(|(_, a), (_, b)| b.depth.value.total_cmp(&a.depth.value));
+        all.into_iter().map(|(i, s)| (i, s.id)).collect()
     }
 
     fn get(&mut self, id: NodeId) -> Option<&mut Shown> {
@@ -210,7 +234,7 @@ impl Toaster {
         (lands.abs() > FAR).then_some(lands.signum())
     }
 
-    /// Moves them on. `held` is the one that is dragged, where to and in what time, `height` that of the newest.
+    /// Moves them on. `held` is the one that is dragged, where to and in what time, `height` that of the one in front.
     pub fn step(&mut self, dt: f32, held: Option<(NodeId, f32, f32)>, height: Option<f32>) -> bool {
         if let Some(height) = height {
             self.height.to([height], true);
@@ -250,6 +274,6 @@ impl Toaster {
         let body = Rect { x: rest.x + (rest.w - w) / 2.0 + x, y: bottom - h, w, h };
         let shift = [body.x - rest.x, body.y + h / 2.0 - rest.y - rest.h / 2.0];
         let opacity = seen * (1.0 - x.abs() / OUT).clamp(0.0, 1.0) * (3.4 - depth).clamp(0.0, 1.0);
-        (Grown { body, radius: RADIUS, inside: (1.0 - depth).clamp(0.0, 1.0), shift }, opacity)
+        (Grown { body, inside: (1.0 - depth).clamp(0.0, 1.0), shift }, opacity)
     }
 }

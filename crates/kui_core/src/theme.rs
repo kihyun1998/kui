@@ -33,6 +33,8 @@ pub struct Theme {
     pub panel_radius: f32,
     /// How wide the band is around an input that has the keyboard. 0 takes it away.
     pub focus_band: f32,
+    /// How far the arrow of a tooltip reaches towards what it explains, at most 8. 0 takes it away.
+    pub tooltip_arrow: f32,
 }
 
 impl Theme {
@@ -58,6 +60,7 @@ impl Theme {
             control_radius: 11.0,
             panel_radius: 20.0,
             focus_band: 2.0,
+            tooltip_arrow: 0.0,
         }
     }
 
@@ -106,6 +109,7 @@ impl Theme {
             control_radius: _,
             panel_radius: _,
             focus_band: _,
+            tooltip_arrow: _,
         } = self;
         [
             background,

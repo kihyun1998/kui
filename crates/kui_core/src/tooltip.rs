@@ -8,6 +8,7 @@ use crate::{
     spring::{Glide, REST_PIXELS, REST_UNIT},
     text::Style,
     theme::Theme,
+    tick::Mark,
     ui::NodeId,
     view::Weight,
 };
@@ -22,8 +23,6 @@ const GAP: f32 = 8.0;
 const WINDOW_MARGIN: f32 = 6.0;
 /// How far below its place it starts.
 const RISE: f32 = 4.0;
-/// Below this opacity it comes to a new place at once.
-const HIDDEN: f32 = 0.05;
 pub(crate) const STYLE: Style = Style { size: 12.5, weight: Weight::Medium };
 
 /// The views with a tooltip that the pointer and the keyboard are at, and whether the pointer holds the tooltip itself.
@@ -48,8 +47,8 @@ pub(crate) struct Tooltip {
     text_before: String,
     theme: Rc<Theme>,
     seen: Glide<1>,
-    /// Its middle, its top and its width.
-    place: Glide<3>,
+    /// Its middle, its top, its width, where its arrow is, and how far that reaches down, or up where it is less than 0.
+    place: Glide<5>,
     /// How much of `text` has taken the place of `text_before`.
     swapped: Glide<1>,
 }
@@ -121,20 +120,22 @@ impl Tooltip {
 
     /// Puts it over `owner`, or under it where there is no room. `text_width` is that of `text` on one line.
     pub fn put(&mut self, owner: Rect, text: &str, text_width: f32, window: [f32; 2], theme: Rc<Theme>) {
-        let was_seen = self.seen.drawn()[0] >= HIDDEN;
+        let [seen] = self.seen.drawn();
         let is_new = std::mem::replace(&mut self.put_at, self.owner) != self.owner;
         if self.text != text {
             self.text_before = std::mem::replace(&mut self.text, text.to_string());
             self.swapped.jump([0.0]);
         }
-        self.swapped.to([1.0], was_seen);
+        self.swapped.go_while_seen([1.0], seen, true);
         let w = (text_width.ceil() + 2.0 * PADDING).min(window[0] - 2.0 * WINDOW_MARGIN).max(0.0);
         let x = (owner.x + (owner.w - w) / 2.0).min(window[0] - WINDOW_MARGIN - w).max(WINDOW_MARGIN);
         let over = owner.y - GAP - HEIGHT;
         let y = if over >= WINDOW_MARGIN { over } else { owner.y + owner.h + GAP };
         self.rect = Rect { x, y: y.min(window[1] - HEIGHT).max(0.0), w, h: HEIGHT };
-        let place = [x + w / 2.0, self.rect.y, w];
-        if was_seen { self.place.to(place, is_new) } else { self.place.jump(place) }
+        let (middle, aside) = (x + w / 2.0, (w / 2.0 - RADIUS - arrow_of(&theme)).max(0.0));
+        let points_at = (owner.x + owner.w / 2.0).clamp(middle - aside, middle + aside);
+        let reach = arrow_of(&theme) * if self.rect.y < owner.y { 1.0 } else { -1.0 };
+        self.place.go_while_seen([middle, self.rect.y, w, points_at, reach], seen, is_new);
         self.theme = theme;
     }
 
@@ -148,7 +149,7 @@ impl Tooltip {
         if seen == 0.0 {
             return;
         }
-        let [middle, top, w] = self.place.drawn();
+        let [middle, top, w, points_at, reach] = self.place.drawn();
         let body = brush.snap(Rect { x: middle - w / 2.0, y: top + RISE * (1.0 - seen), w, h: HEIGHT });
         brush.scene.begin_layer(seen);
         brush.scene.rect(body, RADIUS, self.theme.text);
@@ -160,6 +161,25 @@ impl Tooltip {
             }
         }
         brush.scene.clip = clip;
+        self.paint_arrow(brush, body, points_at, reach);
         brush.scene.begin_layer(1.0);
     }
+
+    /// Draws as much of the arrow as reaches out of `body`.
+    fn paint_arrow(&self, brush: &mut Brush, body: Rect, points_at: f32, reach: f32) {
+        let size = arrow_of(&self.theme);
+        if size == 0.0 || reach == 0.0 {
+            return;
+        }
+        let edge = if reach > 0.0 { body.y + body.h } else { body.y };
+        let (mark, top, outside) = if reach > 0.0 { (Mark::PointDown, edge + reach - size, edge) } else { (Mark::PointUp, edge + reach, edge - GAP) };
+        let clip = brush.scene.narrow(Rect { y: outside, h: GAP, ..body });
+        let place = Rect { x: points_at - size, y: top, w: 2.0 * size, h: 2.0 * size };
+        brush.mark(mark, Rect { w: place.w, h: place.h, ..brush.snap(place) }, self.theme.text);
+        brush.scene.clip = clip;
+    }
+}
+
+fn arrow_of(theme: &Theme) -> f32 {
+    theme.tooltip_arrow.clamp(0.0, GAP)
 }

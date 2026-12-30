@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use kui_core::{Quad, Role, Semantics, Theme, Ui, component};
+use kui_core::{Quad, Rect, Role, Semantics, Theme, Ui, component};
 use kui_desktop::Moment;
 
 use crate::{
@@ -20,8 +20,10 @@ const PULLS: u8 = 8;
 struct Kept {
     reduce_next: Option<bool>,
     frames: usize,
-    /// How wide the dialog was drawn in each frame.
-    dialog_w: Vec<f32>,
+    /// Where and how wide the dialog was drawn in each frame.
+    dialog: Vec<Rect>,
+    /// How much of the dialog could be seen in each frame.
+    dialog_seen: Vec<f32>,
     /// Where the highlight of the menu was in each frame.
     highlight_y: Vec<f32>,
     toast_y: Vec<f32>,
@@ -35,7 +37,11 @@ fn watch(moment: Moment, ui: &mut Ui, kept: &mut Kept) {
     kept.frames += 1;
     let is_shape = |q: &&Quad| q.params[2] == 0.0 && q.params[1] == 0.0;
     let backdrop = quads.iter().position(|q| q.rect[2..] == WINDOW && q.color[3] < 1.0);
-    kept.dialog_w.extend(backdrop.and_then(|i| quads[i + 1..].iter().find(is_shape)).map(|q| q.rect[2]));
+    if let Some(surface) = backdrop.and_then(|i| quads[i + 1..].iter().find(is_shape)) {
+        let [x, y, w, h] = surface.rect;
+        kept.dialog.push(Rect { x, y, w, h });
+        kept.dialog_seen.push(surface.color[3]);
+    }
     let well = Theme::light().well.0;
     kept.highlight_y.extend(quads.iter().filter(is_shape).find(|q| q.params[0] == 10.0 && q.rect[2] == 180.0 && q.color == well).map(|q| q.rect[1]));
     kept.toast_y.extend(quads.iter().filter(is_shape).find(|q| q.params[0] == 15.0 && q.rect[2] == 320.0).map(|q| q.rect[1]));
@@ -64,6 +70,15 @@ fn hold(h: &Hand) -> (f32, f32) {
     (r.x + 40.0, r.y + r.h / 2.0)
 }
 
+/// Whether the dialog went by `rise` at one size and between nothing and all to be seen, over many frames.
+fn fades(s: &Kept, rise: f32) -> bool {
+    let (Some(first), Some(last)) = (s.dialog.first(), s.dialog.last()) else { return false };
+    let is_one_size = s.dialog.iter().all(|r| (r.x, r.w, r.h) == (first.x, 360.0, first.h));
+    let partly = s.dialog_seen.iter().filter(|seen| (0.05..0.95).contains(*seen)).count();
+    let ys: Vec<f32> = s.dialog.iter().map(|r| r.y).collect();
+    is_one_size && partly >= 4 && on_the_way(&ys) >= 3 && (last.y - first.y - rise).abs() < 2.0
+}
+
 fn steps() -> Vec<(Duration, Step<Kept>)> {
     let mut steps: Vec<(Duration, Step<Kept>)> = Vec::new();
     let mut then = |wait: Duration, step: Step<Kept>| steps.push((wait, step));
@@ -72,9 +87,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.press(OPENER, 0);
     }));
     then(LONG, Box::new(|h, s| {
-        let from = h.find(Role::Button, OPENER).rect.w;
-        let grows = s.dialog_w.first().is_some_and(|w| (w - from).abs() < 1.0) && s.dialog_w.last() == Some(&360.0);
-        s.ok("a dialog grows out of its button over many frames", grows && on_the_way(&s.dialog_w) >= 4);
+        s.ok("a dialog fades in at its size while it rises, over many frames", fades(s, -14.0) && s.dialog_seen.last() == Some(&1.0));
         s.ok("its first button has the keyboard", h.keyboard_is_in_modal() && focused(h, "취소"));
         s.frames = 0;
     }));
@@ -84,11 +97,12 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     }));
     then(SETTLE, Box::new(|h, s| {
         s.ok("Tab stays inside", focused(h, "지우기"));
-        s.dialog_w.clear();
+        s.dialog.clear();
+        s.dialog_seen.clear();
         h.key(ESCAPE);
     }));
     then(LONG, Box::new(|h, s| {
-        s.ok("Escape closes it, and it goes back over many frames", !h.shows(Role::Modal) && on_the_way(&s.dialog_w) >= 4);
+        s.ok("Escape closes it, and it leaves the same way", !h.shows(Role::Modal) && fades(s, 14.0));
         s.ok("the keyboard returns to its button", focused(h, OPENER));
         h.key(ENTER);
     }));
@@ -196,10 +210,10 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         s.reduce_next = Some(true);
     }));
     then(FRAME, Box::new(|h, s| {
-        s.dialog_w.clear();
+        s.dialog.clear();
         h.press(OPENER, 0);
     }));
-    then(LONG, Box::new(|h, s| s.ok("with reduced motion the dialog is there at once", h.shows(Role::Modal) && !s.dialog_w.is_empty() && s.dialog_w.iter().all(|w| *w == 360.0))));
+    then(LONG, Box::new(|h, s| s.ok("with reduced motion the dialog is there at once", h.shows(Role::Modal) && !s.dialog.is_empty() && s.dialog.iter().all(|r| *r == s.dialog[0]))));
     steps
 }
 

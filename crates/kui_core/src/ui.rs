@@ -4,8 +4,8 @@ use crate::{
     brush::{Brush, snap},
     control::{Feel, Grip, LABEL, TabRow, knob_lands_on, paint_tabs, paint_toggle},
     edit::{Edit, Editor, floor_boundary},
-    motion::{Animation, Around, Grown, Inside, Spot, Travel, eased},
-    scene::{Color, Frame, Rect, Scene},
+    motion::{Animation, Around, Inside, Spot, Travel},
+    scene::{Clip, Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
     spring::{REST_PIXELS, REST_UNIT},
     state::{self, Cell, Cx},
@@ -16,6 +16,8 @@ use crate::{
     tooltip::{self, Reached, Tooltip},
     view::{self, Align, Axis, Element, FONT_SIZE, Flex, Kind, LINE_HEIGHT, LayerKind, Look, Placement, Press, PressKind, Render, ToggleKind, View, Weight},
 };
+
+mod overlay;
 
 pub type NodeId = u64;
 
@@ -210,10 +212,9 @@ impl Node {
 
     /// Moves the highlight of a menu to the item at `at`, or takes it away.
     fn highlight(&mut self, at: Option<[f32; 2]>) {
-        const HIDDEN: f32 = 0.05;
         let Animation { marker, on, .. } = &mut self.animation;
         if let Some(at) = at {
-            if on.drawn()[0] < HIDDEN { marker.jump(at) } else { marker.to(at, true) }
+            marker.go_while_seen(at, on.drawn()[0], true);
         }
         on.to([f32::from(u8::from(at.is_some()))], true);
     }
@@ -270,26 +271,12 @@ enum Content {
         count: usize,
         changed: bool,
     },
-    Layer {
-        view: view::Layer,
-        /// The button it grows out of.
-        origin: Option<Origin>,
-        /// The button that opened it again while it was on its way back to another.
-        next: Option<Origin>,
-    },
+    Layer(view::Layer),
     Component {
         kind: std::any::TypeId,
         render: Render,
         cells: Vec<Cell>,
     },
-}
-
-/// The button a dialog came out of, as it was when it was last there.
-#[derive(Clone, Copy)]
-struct Origin {
-    id: NodeId,
-    rect: Rect,
-    radius: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -344,10 +331,6 @@ const SPARE_ROWS: usize = 2;
 const LAYER_GAP: f32 = 6.0;
 const WINDOW_MARGIN: f32 = 8.0;
 const CORNER_MARGIN: f32 = 20.0;
-const BACKDROP: f32 = 0.45;
-const DIALOG_BACKDROP: f32 = 0.28;
-/// How far over the middle of the window a dialog is.
-const DIALOG_RISE: f32 = 20.0;
 
 /// A running screen. A platform feeds it input, asks for frames and draws them.
 pub struct Ui {
@@ -381,7 +364,7 @@ pub struct Ui {
     /// The open modal layers and menus, each with what gets the keyboard after it, and what does if that is gone.
     holders: Vec<(NodeId, [Option<NodeId>; 2])>,
     focus_moved: bool,
-    /// The button that was pressed since the last frame, which a dialog that opens now grows out of.
+    /// The button that was pressed since the last frame. It gets the keyboard after a dialog that opens now, if nothing had it.
     opener: Option<NodeId>,
     tooltip: Tooltip,
     toaster: Toaster,
@@ -472,7 +455,6 @@ impl Ui {
     /// Runs changed components, lays out, advances animations to `now` seconds and returns what to draw.
     pub fn frame(&mut self, now: f64) -> Frame<'_> {
         self.run_changed();
-        self.opener = None;
         let passed = self.last_time.map_or(0.0, |last| (now - last).clamp(0.0, 0.05) as f32);
         let dt = if self.reduced_motion { f32::INFINITY } else { passed };
         self.animating = self.scroll_on(dt);
@@ -616,15 +598,13 @@ impl Ui {
             Kind::List(view) => (Content::List { view, scroller: Scroller::default(), rows: 0..0, count: 0, changed: false }, Vec::new(), false),
             Kind::Layer(mut view) => {
                 let child = view.child.take().into_iter().map(|c| *c).collect();
-                let origin = self.opener.filter(|_| view.kind == LayerKind::Dialog).and_then(|id| self.origin(id));
-                (Content::Layer { view, origin, next: None }, child, false)
+                (Content::Layer(view), child, false)
             }
             Kind::Mark(mark, side, color) => (Content::Mark { mark, side, color }, Vec::new(), false),
             Kind::Component(kind, render) => (Content::Component { kind, render, cells: Vec::new() }, Vec::new(), true),
             Kind::Nothing => unreachable!("only `Children` makes these, and `present` takes them out"),
         };
-        let mut animation = Animation::new(element.look.appear.is_some());
-        animation.starts = matches!(content, Content::Layer { origin: Some(_), .. });
+        let animation = Animation::new(element.look.appear.is_some());
         let node = Node {
             parent,
             key: element.key,
@@ -701,13 +681,8 @@ impl Ui {
 
     fn turn_around(&mut self, id: NodeId) {
         self.nodes.get_mut(&id).expect("mounted").leaving = false;
-        let opener = self.opener.and_then(|id| self.origin(id));
         for view in self.stands_for(id) {
-            let node = self.nodes.get_mut(&view).expect("mounted");
-            node.animation.come_back();
-            if let Content::Layer { view: view::Layer { kind: LayerKind::Dialog, .. }, origin, next } = &mut node.content {
-                *if origin.is_some() { next } else { origin } = opener;
-            }
+            self.nodes.get_mut(&view).expect("mounted").animation.come_back();
         }
         self.describe_again(id);
     }
@@ -737,7 +712,7 @@ impl Ui {
                 (Content::TabList { .. }, Kind::TabList(_)) | (Content::Tab, Kind::Tab) | (Content::TabPanel(_), Kind::TabPanel(..)) => true,
                 (Content::Mark { .. }, Kind::Mark(..)) => true,
                 (Content::Toggle { view: old, .. }, Kind::Toggle(new)) => old.kind == new.kind,
-                (Content::Layer { view: old, .. }, Kind::Layer(new)) => old.modal == new.modal && old.kind == new.kind,
+                (Content::Layer(old), Kind::Layer(new)) => old.modal == new.modal && old.kind == new.kind,
                 (Content::Flex(old), Kind::Flex(new)) => old.press.is_some() == new.press.is_some(),
                 (Content::Component { kind: old, .. }, Kind::Component(new, _)) => old == new,
                 _ => false,
@@ -824,7 +799,7 @@ impl Ui {
                 self.reconcile(id, 0, child);
             }
             (Content::List { view, changed, .. }, Kind::List(new)) => (*view, *changed) = (new, true),
-            (Content::Layer { view: layer, .. }, Kind::Layer(mut new)) => {
+            (Content::Layer(layer), Kind::Layer(mut new)) => {
                 let child = new.child.take().into_iter().map(|c| *c).collect();
                 *layer = new;
                 self.reconcile(id, 0, child);
@@ -842,7 +817,7 @@ impl Ui {
     fn floats(&self, id: NodeId) -> bool {
         let node = &self.nodes[&id];
         match node.content {
-            Content::Layer { .. } => true,
+            Content::Layer(_) => true,
             _ if node.wraps() => !node.children.is_empty() && node.children.iter().all(|c| self.floats(*c)),
             _ => false,
         }
@@ -851,15 +826,14 @@ impl Ui {
     fn claim(&self, id: NodeId, along: Axis) -> Claim {
         let node = &self.nodes[&id];
         let grown = |weight: f32, most: f32| if weight > 0.0 { Claim::Shares(Share { weight, most, takes_all: true }) } else { Claim::Shrinks };
-        let scrolls = |height: Option<f32>| match height {
-            Some(_) if along == Axis::Column => Claim::Shrinks,
-            _ => Claim::Shares(Share { weight: 1.0, most: f32::INFINITY, takes_all: false }),
-        };
+        let yields = Claim::Shares(Share { weight: 1.0, most: f32::INFINITY, takes_all: false });
+        let scrolls = |height: Option<f32>| if height.is_some() && along == Axis::Column { Claim::Shrinks } else { yields };
         match &node.content {
             Content::Text { view, .. } => grown(view.grow, f32::INFINITY),
             Content::Input { view: view::Input { width: Some(_), .. }, .. } | Content::Flex(Flex { width: Some(_), .. }) if along == Axis::Row => Claim::Fixed,
             Content::Input { view, .. } => grown(view.grow, f32::INFINITY),
             Content::Toggle { .. } => Claim::Shrinks,
+            Content::Flex(Flex { yields: true, .. }) => yields,
             Content::Flex(flex) => {
                 let share = if flex.grow > 0.0 { flex.grow } else { f32::from(u8::from(flex.fill)) };
                 let most = if along == Axis::Row { flex.max_width } else { f32::INFINITY };
@@ -869,7 +843,7 @@ impl Ui {
             Content::Scroll { view, .. } => scrolls(view.height),
             Content::List { view, .. } => scrolls(view.height),
             Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
-            Content::Layer { .. } | Content::TabList { .. } | Content::Tab | Content::Mark { .. } => Claim::Fixed,
+            Content::Layer(_) | Content::TabList { .. } | Content::Tab | Content::Mark { .. } => Claim::Fixed,
         }
     }
 
@@ -1051,9 +1025,9 @@ impl Ui {
                 [room.fit([w, h])[0], height]
             }
             Content::List { .. } => self.measure_list(id, room),
-            Content::Layer { .. } if room.size_only => [0.0; 2],
-            Content::Layer { view, .. } if view.kind == LayerKind::Menu => [0.0; 2],
-            Content::Layer { view, .. } => {
+            Content::Layer(_) if room.size_only => [0.0; 2],
+            Content::Layer(view) if view.kind == LayerKind::Menu => [0.0; 2],
+            Content::Layer(view) => {
                 let fit = view.fit;
                 let room = Room::up_to([self.width, self.height].map(|all| (all - 2.0 * WINDOW_MARGIN).max(0.0)));
                 for child in node.children.clone() {
@@ -1087,7 +1061,7 @@ impl Ui {
         let (resized, floats) = (self.resized, self.floats(id));
         let node = self.nodes.get_mut(&id).expect("mounted");
         let spot = node.place_at(spot, resized, floats);
-        if let Content::Layer { .. } = &node.content {
+        if let Content::Layer(_) = &node.content {
             return self.place_layer(id, spot);
         }
         let (rect, children, wraps, scroller) = (node.rect, node.children.clone(), node.wraps(), self.scroller(id));
@@ -1163,28 +1137,18 @@ impl Ui {
         Rect { w: self.width, h: self.height, ..Rect::default() }
     }
 
-    /// Measures a menu, which gets no more height than there is on the side of its button with more room.
-    fn measure_menu(&mut self, id: NodeId) {
-        let node = &self.nodes[&id];
-        let (Content::Layer { view: view::Layer { kind: LayerKind::Menu, fit, .. }, .. }, Some(child)) = (&node.content, node.children.first().copied()) else { return };
-        let (anchor, fit) = (self.anchor(id), *fit);
-        let taken = LAYER_GAP + WINDOW_MARGIN;
-        let most = (anchor.y - taken).max(self.height - anchor.y - anchor.h - taken).max(0.0);
-        self.measure_surface(child, fit, Room::up_to([(self.width - 2.0 * WINDOW_MARGIN).max(0.0), most]));
-    }
-
     fn place_layer(&mut self, id: NodeId, spot: Spot) {
         self.measure_menu(id);
         let anchor = self.anchor(id);
         let node = &self.nodes[&id];
-        let (Content::Layer { view: layer, .. }, Some(child)) = (&node.content, node.children.first().copied()) else { return };
+        let (Content::Layer(layer), Some(child)) = (&node.content, node.children.first().copied()) else { return };
         let follows = layer.placement.follows_container();
         let Rect { w, h, .. } = self.nodes[&child].rect;
         let (over, under) = (anchor.y - LAYER_GAP - h, anchor.y + anchor.h + LAYER_GAP);
         let fits_over = over >= WINDOW_MARGIN;
         let fits_under = under + h <= self.height - WINDOW_MARGIN;
         let (x, y) = match layer.placement {
-            Placement::Center => ((self.width - w) / 2.0, (self.height - h) / 2.0 - if layer.kind == LayerKind::Dialog { DIALOG_RISE } else { 0.0 }),
+            Placement::Center => ((self.width - w) / 2.0, (self.height - h) / 2.0 - layer.lift),
             Placement::Below => (anchor.x, if fits_under || !fits_over { under } else { over }),
             Placement::Above => (anchor.x, if fits_over || !fits_under { over } else { under }),
             Placement::Corner => (self.width - w - CORNER_MARGIN, self.height - h - CORNER_MARGIN),
@@ -1192,7 +1156,6 @@ impl Ui {
         let keep = |at: f32, size: f32, all: f32| at.min(all - WINDOW_MARGIN - size).max(WINDOW_MARGIN);
         let (x, y) = (keep(x, w, self.width), keep(y, h, self.height));
         self.nodes.get_mut(&id).expect("mounted").rect = Rect { x, y, w, h };
-        self.follow_origin(id);
         if !spot.leaving {
             self.layers.push(id);
         }
@@ -1205,145 +1168,23 @@ impl Ui {
         self.place(child, spot);
     }
 
-    fn origin(&self, id: NodeId) -> Option<Origin> {
-        let node = self.live(id)?;
-        let Content::Flex(flex) = &node.content else { return None };
-        Some(Origin { id, rect: node.rect, radius: flex.radius.size(&self.theme_of(id)) })
-    }
-
-    /// Keeps the button a dialog returns to where it is now.
-    fn follow_origin(&mut self, dialog: NodeId) {
-        let node = &self.nodes[&dialog];
-        let Content::Layer { origin, next, .. } = &node.content else { return };
-        let is_open = node.animation.presence() == 1.0;
-        let from = if is_open { next.or(*origin) } else { *origin };
-        let next = next.filter(|_| !is_open);
-        let from = from.map(|from| self.origin(from.id).unwrap_or(from));
-        let Some(Node { content: Content::Layer { origin, next: old, .. }, .. }) = self.nodes.get_mut(&dialog) else { return };
-        (*origin, *old) = (from, next);
-    }
-
     fn theme_of(&self, id: NodeId) -> Rc<Theme> {
-        let themes = std::iter::successors(Some(id), |id| self.nodes[id].parent).filter_map(|id| match &self.nodes[&id].content {
+        let theme = |id| match &self.nodes[&id].content {
             Content::Themed(theme) => Some(theme.clone()),
             _ => None,
-        });
-        themes.take(1).next().unwrap_or_default()
+        };
+        std::iter::successors(Some(id), |id| self.nodes[id].parent).find_map(theme).unwrap_or_default()
     }
 
     fn is_modal(&self, id: NodeId) -> bool {
-        matches!(self.nodes.get(&id), Some(Node { content: Content::Layer { view: view::Layer { modal: true, .. }, .. }, .. }))
+        self.layer(id).is_some_and(|layer| layer.modal)
     }
 
-    fn is_menu(&self, id: NodeId) -> bool {
-        matches!(self.nodes.get(&id), Some(Node { content: Content::Layer { view: view::Layer { kind: LayerKind::Menu, .. }, .. }, .. }))
-    }
-
-    /// The button that a menu belongs to.
-    fn menu_button(&self, menu: NodeId) -> Option<NodeId> {
-        self.nodes[&menu].parent.filter(|_| self.is_menu(menu)).and_then(|holder| self.nodes[&holder].children.first().copied())
-    }
-
-    /// The menu that an item is in.
-    fn menu_of(&self, id: NodeId) -> Option<NodeId> {
-        self.nodes.get(&id).filter(|n| matches!(press_kind(n), Some(PressKind::MenuItem { .. })))?;
-        std::iter::successors(Some(id), |id| self.nodes[id].parent).find(|id| self.is_menu(*id))
-    }
-
-    fn items(&self, menu: NodeId) -> Vec<NodeId> {
-        let node = &self.nodes[&menu];
-        if let Some(PressKind::MenuItem { .. }) = press_kind(node) { vec![menu] } else { node.children.iter().flat_map(|c| self.items(*c)).collect() }
-    }
-
-    /// Moves the keyboard to an item of a menu.
-    fn aim(&mut self, item: NodeId, ring: bool) {
-        self.set_focus(Some(item), ring);
-        self.focus_moved = true;
-    }
-
-    /// The open menu that the keyboard is in, or on the button of when it has no items.
-    fn focused_menu(&self) -> Option<NodeId> {
-        let id = self.focused?;
-        self.menu_of(id).or_else(|| self.layers.iter().copied().find(|layer| self.menu_button(*layer) == Some(id)))
-    }
-
-    fn close_menu(&mut self) -> bool {
-        let Some(menu) = self.focused_menu() else { return false };
-        let Content::Layer { view, .. } = &self.nodes[&menu].content else { return false };
-        view.on_dismiss.clone().inspect(|close| close()).is_some()
-    }
-
-    fn press_key_in(&mut self, menu: NodeId, item: NodeId, key: Key) -> bool {
-        let items = self.items(menu);
-        let at = items.iter().position(|i| *i == item).unwrap_or(0);
-        let to = match key {
-            Key::Up => at + items.len() - 1,
-            Key::Down => at + 1,
-            Key::Home => 0,
-            Key::End => items.len() - 1,
-            Key::Tab => return self.close_menu(),
-            Key::Enter | Key::Space => {
-                self.activate(item);
-                return true;
-            }
-            Key::Left | Key::Right => return false,
-        };
-        let to = items[to % items.len()];
-        self.aim(to, true);
-        self.reveal(to, true);
-        true
-    }
-
-    /// What gets the keyboard in a menu that opens.
-    fn first_item(&self, menu: NodeId) -> Option<NodeId> {
-        let items = self.items(menu);
-        let is_chosen = |id: &&NodeId| matches!(press_kind(&self.nodes[id]), Some(PressKind::MenuItem { chosen: Some(true) }));
-        items.iter().find(is_chosen).or(items.first()).copied()
-    }
-
-    /// What gets the keyboard in a modal layer that opens.
-    fn first_stop(&self, layer: NodeId) -> Option<NodeId> {
-        let stops = self.stops();
-        let node = &self.nodes[&layer];
-        let answers = match &node.content {
-            Content::Layer { view: view::Layer { kind: LayerKind::Dialog, .. }, .. } => node.children.first().and_then(|surface| self.nodes[surface].children.last()),
+    fn layer(&self, id: NodeId) -> Option<&view::Layer> {
+        match &self.nodes.get(&id)?.content {
+            Content::Layer(layer) => Some(layer),
             _ => None,
-        };
-        let is_answer = |id: &&NodeId| answers.is_some() && std::iter::successors(Some(**id), |id| self.nodes[id].parent).any(|id| Some(&id) == answers);
-        stops.iter().find(is_answer).or(stops.first()).copied()
-    }
-
-    /// Moves the keyboard into a modal layer or a menu that opened, and back when it closed. Returns whether that scrolled a menu.
-    fn follow_holders(&mut self) -> bool {
-        let mut back = None;
-        while let Some((_, before)) = self.holders.pop_if(|(id, _)| !self.layers.contains(id)) {
-            back = Some(before);
         }
-        if let Some(before) = back {
-            self.move_focus_to(before.into_iter().flatten().find(|id| self.live(*id).is_some()));
-        }
-        for id in self.layers.clone() {
-            let is_new = !self.holders.iter().any(|(holder, _)| *holder == id);
-            if self.is_modal(id) && is_new {
-                let opened_by = match self.nodes[&id].content {
-                    Content::Layer { origin, .. } => origin.map(|origin| origin.id),
-                    _ => None,
-                };
-                let under_toast = self.focused.filter(|id| self.toast_of(*id).is_some()).and(self.toaster.before);
-                self.holders.push((id, [self.focused.or(opened_by), under_toast]));
-                let first = self.first_stop(id);
-                self.move_focus_to(first);
-            } else if let Some(button) = self.menu_button(id).filter(|_| is_new) {
-                self.holders.push((id, [Some(button), None]));
-                self.move_focus_to(Some(button));
-            }
-        }
-        let open = self.holders.last().map(|(id, _)| *id).filter(|id| self.is_menu(*id));
-        let waits = |menu: &NodeId| self.focused.is_none_or(|id| Some(id) == self.menu_button(*menu));
-        let Some(first) = open.filter(waits).and_then(|menu| self.first_item(menu)) else { return false };
-        self.move_focus_to(Some(first));
-        self.reveal(first, false);
-        true
     }
 
     fn move_focus_to(&mut self, id: Option<NodeId>) {
@@ -1358,6 +1199,11 @@ impl Ui {
 
     fn has_tooltip(&self, id: NodeId) -> bool {
         self.live(id).is_some_and(|node| node.tooltip.is_some())
+    }
+
+    /// What the tooltip for a view under the pointer belongs to: that view, or the row that a tab is in.
+    fn explained(&self, id: NodeId) -> Option<NodeId> {
+        Some(self.tab_list(id).unwrap_or(id)).filter(|id| self.has_tooltip(*id))
     }
 
     /// Whether the pointer is on the tooltip, or on its way there.
@@ -1375,7 +1221,7 @@ impl Ui {
         if self.tooltip.owner.is_some_and(|id| !self.has_tooltip(id) || !self.is_in_view(id)) {
             self.tooltip.dismiss();
         }
-        let hovered = self.hovered.filter(|id| self.has_tooltip(*id));
+        let hovered = self.hovered.and_then(|id| self.explained(id));
         let focused = self.focused.filter(|id| self.focus_ring && self.has_tooltip(*id));
         self.tooltip.reach(Reached { hovered, focused, held: self.holds_tooltip() }, now);
         let Some((id, node)) = self.tooltip.owner.and_then(|id| Some((id, self.nodes.get(&id)?))) else { return };
@@ -1390,9 +1236,9 @@ impl Ui {
         self.toaster.staying().any(|(toast, _)| toast == top).then_some(top)
     }
 
-    /// The newest toast, if a point is on it.
+    /// The toast in front, if a point is on it.
     fn toast_at(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.toaster.newest().filter(|id| self.nodes[id].rect.contains(x, y))
+        self.toaster.front().filter(|id| self.nodes[id].rect.contains(x, y))
     }
 
     fn pointed_toast(&self) -> Option<NodeId> {
@@ -1413,14 +1259,14 @@ impl Ui {
 
     fn count_down(&mut self, now: f64) {
         self.toaster.pointed = self.pointed_toast();
-        let holders = [self.toaster.pointed, self.focused.and_then(|id| self.toast_of(id)), self.grip.map(|(id, _)| id)];
+        let holders = [self.toaster.pointed, self.toaster.keyboard, self.grip.map(|(id, _)| id)];
         for id in self.toaster.count_down(now, |id| holders.contains(&Some(id))) {
             self.close_toast(id, None);
         }
     }
 
     fn close_toast(&mut self, id: NodeId, side: Option<f32>) {
-        let has_keyboard = self.focused.and_then(|id| self.toast_of(id)) == Some(id);
+        let has_keyboard = self.toaster.keyboard == Some(id);
         if !self.toaster.leave(id, side) {
             return;
         }
@@ -1433,7 +1279,7 @@ impl Ui {
     }
 
     fn paint_toasts(&mut self, theme: &Rc<Theme>) {
-        for (i, id) in self.toaster.all().into_iter().enumerate() {
+        for (i, id) in self.toaster.back_to_front() {
             let (grown, opacity) = self.toaster.drawn(i, self.nodes[&id].rect);
             self.scene.begin_layer(opacity);
             self.paint(id, &Around { theme: theme.clone(), ground: theme.background, opacity, shift: [0.0; 2], slide: [0.0; 2], grown: Some(grown) });
@@ -1470,7 +1316,7 @@ impl Ui {
             self.animating |= node.animation.step(dt);
         }
         self.animating |= self.tooltip.step(dt);
-        let height = self.toaster.newest().map(|id| self.nodes[&id].rect.h);
+        let height = self.toaster.front().map(|id| self.nodes[&id].rect.h);
         self.animating |= self.toaster.step(dt, held.map(|(id, at)| (id, at, passed)), height);
         for id in self.toaster.take_gone() {
             self.unmount(id);
@@ -1491,28 +1337,23 @@ impl Ui {
 
     fn paint(&mut self, id: NodeId, around: &Around) {
         let node = &self.nodes[&id];
-        if self.is_away(id) {
-            return;
-        }
-        if let Content::Layer { .. } = node.content {
+        if let Content::Layer(_) = node.content {
             self.drawn_layers.iter_mut().filter(|(l, _)| *l == id).for_each(|(_, a)| *a = Some(around.clone()));
             return;
         }
         let mut inner = node.within(around);
-        let grown = inner.grown.take_if(|_| matches!(node.content, Content::Flex(_)));
         if inner.opacity <= 0.0 {
             return;
         }
         self.scene.opacity = inner.opacity;
         let theme = &node.animation.palette.drawn(&inner.theme);
         let rect = node.animation.drawn_rect(node.rect, inner.shift);
-        let (hover, press) = (node.animation.hover.value, node.animation.press.value);
         let ringed = self.focused == Some(id) && self.focus_ring && self.menu_of(id).is_none();
-        let (mut clip, mut ground) = (None, inner.ground);
+        let mut clip = None;
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         match &node.content {
-            Content::Component { .. } | Content::Layer { .. } | Content::Themed(_) | Content::Tab => {}
-            Content::TabPanel(_) if ringed => brush.scene.ring(brush.snap(rect), PANEL_RADIUS, theme.accent, ground),
+            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab => {}
+            Content::TabPanel(_) if ringed => brush.scene.ring(brush.snap(rect), PANEL_RADIUS, theme.accent, inner.ground),
             Content::TabPanel(_) => {}
             Content::Scroll { .. } | Content::List { .. } => clip = Some(brush.scene.narrow(brush.snap(rect))),
             Content::Text { view, lines } => {
@@ -1528,51 +1369,16 @@ impl Ui {
             }
             Content::Mark { mark, .. } => brush.mark(*mark, brush.snap(rect), node.animation.fill.drawn()),
             Content::Toggle { view, lines, .. } => {
-                let feel = Feel { on: node.animation.on.drawn()[0], hover, press, ringed };
-                paint_toggle(&mut brush, view, lines, rect, feel, theme, ground);
+                let Animation { on, hover, press, .. } = &node.animation;
+                let feel = Feel { on: on.drawn()[0], hover: hover.value, press: press.value, ringed };
+                paint_toggle(&mut brush, view, lines, rect, feel, theme, inner.ground);
             }
             Content::TabList { view, row, .. } => {
                 paint_tabs(&mut brush, view, row, rect, node.animation.marker.drawn(), ringed, theme);
             }
             Content::Input { .. } => self.paint_input(id, rect, theme),
-            Content::Flex(flex) => {
-                let (fixed, mut fill, outline) = (flex.radius.size(theme), node.animation.fill.drawn(), node.animation.outline.drawn());
-                let (rect, radius) = grown.map_or((rect, fixed), |g| (g.body, g.radius));
-                let mut body = brush.snap(rect);
-                if let Some(Press { hovered: (tint, most), .. }) = &flex.press {
-                    if ringed {
-                        brush.scene.ring(body, radius, theme.accent, ground);
-                    }
-                    let shrink = PRESSED_IN * press / 2.0;
-                    body = body.inset(body.w * shrink, body.h * shrink);
-                    fill = fill.mix(tint.color(theme).alpha(fill.0[3]), hover * most);
-                }
-                if flex.raised {
-                    brush.scene.shadow(Rect { y: body.y + 16.0, ..body }.inset(22.0, 22.0), (radius - 22.0).max(0.0), 40.0, theme.shadow.alpha(0.2));
-                    brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, radius, 2.0, theme.shadow.alpha(0.03));
-                }
-                let outlined = outline.0[3] > 0.0;
-                if outlined {
-                    brush.scene.outlined(body, radius, 1.0, outline.over(fill), fill);
-                } else if fill.0[3] > 0.0 {
-                    brush.scene.rect(body, radius, fill);
-                }
-                ground = fill.over(ground);
-                let shown = node.animation.on.drawn()[0];
-                if flex.highlight && shown > 0.0 {
-                    let [top, h] = node.animation.marker.drawn();
-                    brush.scene.rect(brush.snap(Rect { y: rect.y + top, h, ..rect }), HIGHLIGHT_RADIUS, theme.well.alpha(shown.min(1.0)));
-                }
-                if let Some(grown) = grown {
-                    clip = Some(brush.scene.narrow_round(body, radius));
-                    inner.opacity *= grown.inside;
-                    (0..2).for_each(|d| inner.shift[d] += grown.shift[d]);
-                } else if node.animation.size.is_moving() && (outlined || fill.0[3] > 0.0) {
-                    clip = Some(brush.scene.narrow(brush.snap(rect)));
-                }
-            }
+            Content::Flex(_) => clip = self.paint_flex(id, rect, ringed, theme, &mut inner),
         }
-        inner.ground = ground;
         self.paint_inside(id, &inner);
         let Some(clip) = clip else { return };
         self.scene.opacity = inner.opacity;
@@ -1583,33 +1389,46 @@ impl Ui {
         self.scene.clip = clip;
     }
 
-    /// Whether a dialog has come out of a button and is not back in it yet.
-    fn is_away(&self, id: NodeId) -> bool {
-        self.drawn_layers.iter().any(|(layer, _)| matches!(self.nodes.get(layer), Some(Node { content: Content::Layer { origin: Some(origin), .. }, .. }) if origin.id == id))
-    }
-
-    /// The surface of a layer on its way in or out, and how much of it can be seen.
-    fn grown(&self, layer: NodeId) -> Option<(Grown, f32)> {
-        const MENU_START: f32 = 20.0;
-        let node = &self.nodes[&layer];
-        let (Content::Layer { origin, .. }, at) = (&node.content, node.animation.presence()) else { return None };
-        if at == 1.0 {
-            return None;
+    /// Draws a container and what it is as a button. Returns the clip to put back after what is inside, if it cuts that.
+    fn paint_flex(&mut self, id: NodeId, rect: Rect, ringed: bool, theme: &Theme, inner: &mut Around) -> Option<Clip> {
+        let node = &self.nodes[&id];
+        let Content::Flex(flex) = &node.content else { return None };
+        let grown = inner.grown.take();
+        let brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
+        let (radius, mut fill, outline) = (flex.radius.size(theme), node.animation.fill.drawn(), node.animation.outline.drawn());
+        let rect = grown.map_or(rect, |g| g.body);
+        let mut body = brush.snap(rect);
+        if let Some(Press { hovered: (tint, most), .. }) = &flex.press {
+            if ringed {
+                brush.scene.ring(body, radius, theme.accent, inner.ground);
+            }
+            let shrink = PRESSED_IN * node.animation.press.value / 2.0;
+            body = body.inset(body.w * shrink, body.h * shrink);
+            fill = fill.mix(tint.color(theme).alpha(fill.0[3]), node.animation.hover.value * most);
         }
-        let surface = &self.nodes[node.children.first()?];
-        let Content::Flex(flex) = &surface.content else { return None };
-        let radius = flex.radius.size(&self.theme_of(layer));
-        if let Some(button) = self.menu_button(layer).map(|id| self.nodes[&id].rect) {
-            let start = Rect { w: button.w, h: MENU_START, ..surface.rect };
-            let is_over = surface.rect.y < button.y;
-            let start = if is_over { Rect { y: surface.rect.y + surface.rect.h - MENU_START, ..start } } else { start };
-            let grown = Grown { body: start.mix(surface.rect, at), radius, inside: eased(0.2, 0.9, at), shift: [0.0; 2] };
-            return Some((grown, (2.0 * at).min(1.0)));
+        if flex.raised {
+            brush.scene.shadow(Rect { y: body.y + 16.0, ..body }.inset(22.0, 22.0), (radius - 22.0).max(0.0), 40.0, theme.shadow.alpha(0.2));
+            brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, radius, 2.0, theme.shadow.alpha(0.03));
         }
-        let from = (*origin)?;
-        let body = from.rect.mix(surface.rect, at);
-        let shift = [body.x - surface.rect.x, body.y - surface.rect.y];
-        Some((Grown { body, radius: from.radius + (radius - from.radius) * at, inside: eased(0.35, 1.0, at), shift }, 1.0))
+        let outlined = outline.0[3] > 0.0;
+        if outlined {
+            brush.scene.outlined(body, radius, 1.0, outline.over(fill), fill);
+        } else if fill.0[3] > 0.0 {
+            brush.scene.rect(body, radius, fill);
+        }
+        inner.ground = fill.over(inner.ground);
+        let shown = node.animation.on.drawn()[0];
+        if flex.highlight && shown > 0.0 {
+            let [top, h] = node.animation.marker.drawn();
+            brush.scene.rect(brush.snap(Rect { y: rect.y + top, h, ..rect }), HIGHLIGHT_RADIUS, theme.well.alpha(shown.min(1.0)));
+        }
+        if let Some(grown) = grown {
+            let clip = brush.scene.narrow_round(body, radius);
+            inner.opacity *= grown.inside;
+            (0..2).for_each(|d| inner.shift[d] += grown.shift[d]);
+            return Some(clip);
+        }
+        (node.animation.size.is_moving() && (outlined || fill.0[3] > 0.0)).then(|| brush.scene.narrow(brush.snap(rect)))
     }
 
     fn paint_inside(&mut self, id: NodeId, inner: &Around) {
@@ -1622,13 +1441,13 @@ impl Ui {
     fn paint_layer(&mut self, i: usize) {
         let (id, Some(around)) = &self.drawn_layers[i] else { return };
         let id = *id;
-        let Content::Layer { view: layer, .. } = &self.nodes[&id].content else { return };
-        let backdrop = if layer.kind == LayerKind::Dialog { DIALOG_BACKDROP } else { BACKDROP };
+        let Some(layer) = self.layer(id) else { return };
+        let backdrop = layer.modal.then_some(layer.backdrop);
         let shift = if layer.placement.follows_container() { around.shift } else { around.slide };
         let mut inner = self.nodes[&id].within(&Around { shift, grown: None, ..around.clone() });
         let grown = self.grown(id).map(|(grown, seen)| (grown, seen * around.opacity));
         self.scene.begin_layer(inner.opacity);
-        if self.is_modal(id) {
+        if let Some(backdrop) = backdrop {
             self.scene.rect(self.window(), 0.0, inner.theme.shadow.alpha(backdrop));
         }
         if let Some((grown, seen)) = grown {
@@ -1661,7 +1480,7 @@ impl Ui {
         fn find(ui: &Ui, id: NodeId, x: f32, y: f32, out: &mut Vec<NodeId>) {
             let node = &ui.nodes[&id];
             let own = ui.scroller(id).is_some();
-            if matches!(node.content, Content::Layer { .. }) || own && !node.rect.contains(x, y) {
+            if matches!(node.content, Content::Layer(_)) || own && !node.rect.contains(x, y) {
                 return;
             }
             node.children.iter().for_each(|c| find(ui, *c, x, y, out));
@@ -1688,11 +1507,12 @@ impl Ui {
         }
     }
 
-    /// Scrolls the area around the focused view, or else the one under the pointer.
+    /// Scrolls the area around the focused view or in the same dialog, or else the one under the pointer.
     pub fn scroll_step(&mut self, step: ScrollStep) {
         let around = self.focused.into_iter().flat_map(|id| self.scrollers_around(id));
         let under = self.pointer.into_iter().flat_map(|(x, y)| self.scrollers_at(x, y));
-        for id in around.chain(under).collect::<Vec<_>>() {
+        let beside = self.focused.and_then(|id| self.area_beside(id));
+        for id in around.chain(beside).chain(under).collect::<Vec<_>>() {
             if self.scroller_mut(id).is_some_and(|s| s.step(step)) {
                 self.stale = true;
                 return;
@@ -1703,7 +1523,7 @@ impl Ui {
     /// The areas that a view scrolls with. A layer is over them and does not.
     fn scrollers_around(&self, id: NodeId) -> Vec<NodeId> {
         let around = std::iter::successors(self.nodes[&id].parent, |p| self.nodes[p].parent);
-        around.take_while(|p| !matches!(self.nodes[p].content, Content::Layer { .. })).filter(|p| self.scroller(*p).is_some()).collect()
+        around.take_while(|p| !matches!(self.nodes[p].content, Content::Layer(_))).filter(|p| self.scroller(*p).is_some()).collect()
     }
 
     /// Takes the position of an area that the platform scrolls by itself.
@@ -1752,7 +1572,7 @@ impl Ui {
             return true;
         }
         for id in self.layers.iter().rev() {
-            let Content::Layer { view: layer, .. } = &self.nodes[id].content else { continue };
+            let Content::Layer(layer) = &self.nodes[id].content else { continue };
             if let Some(action) = layer.on_dismiss.clone() {
                 action();
                 return true;
@@ -1778,7 +1598,7 @@ impl Ui {
         }
         for id in self.layers.iter().rev() {
             let node = &self.nodes[id];
-            let Content::Layer { view: layer, .. } = &node.content else { continue };
+            let Content::Layer(layer) = &node.content else { continue };
             if node.rect.contains(x, y) {
                 return false;
             }
@@ -1850,7 +1670,7 @@ impl Ui {
         fn find(ui: &Ui, id: NodeId, x: f32, y: f32) -> Option<NodeId> {
             let node = &ui.nodes[&id];
             let hidden = match node.content {
-                Content::Layer { .. } => true,
+                Content::Layer(_) => true,
                 Content::Scroll { .. } | Content::List { .. } => !node.rect.contains(x, y),
                 _ => false,
             };
@@ -1983,7 +1803,7 @@ impl Ui {
 
     pub fn pointer_pressed(&mut self, x: f32, y: f32) {
         self.pointer_moved(x, y);
-        self.stale |= self.tooltip.press(self.hovered.filter(|id| self.has_tooltip(*id)));
+        self.stale |= self.tooltip.press(self.hovered.and_then(|id| self.explained(id)));
         self.pressed = self.hovered.filter(|id| !self.is_input(*id));
         self.grip = match self.hovered {
             Some(_) => self.pressed.and_then(|id| self.take_grip(id, x, y)),
@@ -2013,12 +1833,11 @@ impl Ui {
 
     /// Does what a click on a view does: runs the action of a button, changes a checkbox or a switch, or chooses a tab.
     pub fn activate(&mut self, id: NodeId) {
-        self.opener = None;
-        let opener = self.menu_of(id).map_or(Some(id), |menu| self.menu_button(menu));
+        self.opener = self.nodes.get(&id).filter(|node| is_button(node)).map(|_| id);
         match self.live(id).map(|n| &n.content) {
             Some(Content::Flex(Flex { press: Some(press), .. })) => {
                 let action = press.on_click.clone();
-                (self.opener, self.stale) = (opener, true);
+                self.stale = true;
                 if let Some(toast) = self.toast_of(id) {
                     self.close_toast(toast, None);
                 }
@@ -2086,11 +1905,12 @@ impl Ui {
         self.focus_moved |= id.and_then(|id| self.chosen_tab(id)).is_some_and(|tab| asked != Some(tab));
         if id != self.focused {
             self.finish_composing();
-            if self.focused.and_then(|id| self.toast_of(id)).is_none() {
+            if self.toaster.keyboard.is_none() {
                 self.toaster.before = self.focused;
             }
         }
         (self.focused, self.focus_ring) = (id, ring);
+        self.toaster.give_keyboard(id.and_then(|id| self.toast_of(id)));
         self.restart_caret();
     }
 
@@ -2260,7 +2080,7 @@ impl Ui {
 
     fn has_stop(&self, id: NodeId) -> bool {
         let node = &self.nodes[&id];
-        !matches!(node.content, Content::Layer { .. }) && (self.stop_of(id).is_some() || node.children.iter().any(|c| self.has_stop(*c)))
+        !matches!(node.content, Content::Layer(_)) && (self.stop_of(id).is_some() || node.children.iter().any(|c| self.has_stop(*c)))
     }
 
     /// Lists what is on screen for assistive technology, as of the last frame.
@@ -2269,7 +2089,7 @@ impl Ui {
         self.describe(self.root, None, &mut out);
         for id in &self.layers {
             let node = &self.nodes[id];
-            let Content::Layer { view: layer, .. } = &node.content else { continue };
+            let Content::Layer(layer) = &node.content else { continue };
             let (role, rect) = match layer.kind {
                 _ if layer.modal => (Role::Modal, self.window()),
                 LayerKind::Menu => (Role::Menu, node.rect),
@@ -2350,7 +2170,7 @@ impl Ui {
                 out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect) });
                 container = Some(id);
             }
-            Content::Layer { .. } => return,
+            Content::Layer(_) => return,
             _ => {}
         }
         node.children.iter().for_each(|c| self.describe(*c, container, out));
