@@ -5,7 +5,7 @@ use crate::{
     state::{Cx, State},
     theme::{Paint, Token},
     tick::Mark,
-    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Motion, Press, PressKind, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
+    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Motion, Press, PressKind, Scroll, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
 };
 
 const DIALOG_WIDTH: f32 = 360.0;
@@ -38,7 +38,8 @@ pub struct Dialog {
 ///
 /// It is there while the app writes it, as a [`layer`] is. It fades in while it rises to its place, a little over the
 /// middle of the window, and leaves the same way. Plain text as `content` takes the second colour. Where the window is
-/// not high enough, the content scrolls between the title and the answers.
+/// not high enough, the content scrolls between the title and the answers. With a [`list`](crate::list) anywhere in the
+/// content only that scrolls. What is beside it stays in place, and is cut where there is no room for it.
 pub fn dialog(title: impl Into<String>, content: impl View) -> Dialog {
     let mut content = content.into_element();
     if let Kind::Text(text) = &mut content.kind
@@ -68,10 +69,10 @@ impl View for Dialog {
     fn into_element(self) -> Element {
         let mut title = column(text(self.title.clone()).size(18.0).weight(Weight::Semibold)).stretch();
         title.padding = [DIALOG_PADDING, 0.0];
-        let scrolls = matches!(self.content.kind, Kind::Scroll(_) | Kind::List(_));
+        let scrolls = matches!(self.content.kind, Kind::Scroll(_));
         let mut content = column(self.content).stretch();
         content.padding = [DIALOG_PADDING, DIALOG_ROOM];
-        let content = if scrolls { content.into_element() } else { scroll(content).into_element() };
+        let content = if scrolls { content.into_element() } else { Scroll { leaves_to_list: true, ..scroll(content) }.into_element() };
         let mut words = column((title, content)).gap(6.0 - DIALOG_ROOM).stretch();
         words.yields = true;
         let mut answers = row(self.buttons).gap(8.0).align_main(Align::End);

@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, fmt::Write, mem::size_of_val, ops::Range};
 
-use kui_core::{Backend, Editing, Frame, Key, Role, Ui, on_wake};
+use kui_core::{Backend, Editing, Frame, Key, Role, ScrollStep, Ui, on_wake};
 
 #[link(wasm_import_module = "kui")]
 unsafe extern "C" {
@@ -155,6 +155,13 @@ extern "C" fn kui_scrolled(id: f64, offset: f64) {
 extern "C" fn kui_key(key: u32) -> u32 {
     let key = [Key::Left, Key::Right, Key::Home, Key::End, Key::Up, Key::Down, Key::Tab][key as usize];
     with_ui(|p| u32::from(p.ui.press_key(key)))
+}
+
+/// Returns whether the key scrolled the dialog that what has the keyboard is in.
+#[unsafe(no_mangle)]
+extern "C" fn kui_scroll_dialog(step: u32) -> u32 {
+    let steps = [ScrollStep::Start, ScrollStep::End, ScrollStep::Lines(-1.0), ScrollStep::Lines(1.0), ScrollStep::Pages(-1.0), ScrollStep::Pages(1.0)];
+    with_ui(|p| u32::from(p.ui.scroll_dialog(steps[step as usize])))
 }
 
 /// Returns whether Escape did something.

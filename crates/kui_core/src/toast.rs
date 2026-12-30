@@ -18,7 +18,7 @@ const RADIUS: f32 = 15.0;
 /// How far the one in front is from the bottom of the window, and all are from its sides at least.
 const BOTTOM: f32 = 26.0;
 const WINDOW_MARGIN: f32 = 8.0;
-/// How long one stays, in seconds.
+/// How long one stays once it has come to the front, in seconds.
 const STAY: f64 = 4.5;
 const MOST: usize = 4;
 /// How much higher and how much narrower each older one is.
@@ -45,8 +45,8 @@ pub fn toast(text: impl Into<String>) -> Toast {
 impl Toast {
     /// Gives it one button, which runs `action` once and closes it.
     ///
-    /// The notice leaves after 4.5 seconds, so the same must also be possible somewhere else in the app, for people who
-    /// need longer ([WCAG 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html)).
+    /// The notice leaves 4.5 seconds after it came to the front, so the same must also be possible somewhere else in the
+    /// app, for people who need longer ([WCAG 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html)).
     pub fn action(mut self, label: impl Into<String>, action: impl Fn() + 'static) -> Self {
         self.action = Some((label.into(), Rc::new(action)));
         self
@@ -93,8 +93,8 @@ pub struct Toasts {
 impl Toasts {
     /// Shows a notice in front of those already there, or behind the one whose button has the keyboard.
     ///
-    /// It leaves after 4.5 seconds, which start again after the pointer or the keyboard was on it. A person can also
-    /// push it aside. The fifth sends the oldest away that has not the keyboard.
+    /// It leaves after 4.5 seconds, which start when it first comes to the front, and again after the pointer or the
+    /// keyboard was on it. A person can also push it aside. The fifth sends the oldest away that has not the keyboard.
     pub fn show(self, toast: impl Into<Toast>) {
         let toast = toast.into();
         self.queue.update(move |queue| queue.get_mut().push(toast));
@@ -104,6 +104,8 @@ impl Toasts {
 struct Shown {
     id: NodeId,
     text: String,
+    /// Whether it has been in front, before which its time does not start.
+    was_in_front: bool,
     /// `None` until its time starts, and while something holds it.
     leaves_at: Option<f64>,
     leaving: bool,
@@ -145,7 +147,7 @@ impl Toaster {
     pub fn add(&mut self, id: NodeId, text: String) -> Option<NodeId> {
         let mut x = Glide::default();
         x.jump([0.0]);
-        self.shown.push(Shown { id, text, leaves_at: None, leaving: false, seen: Spring::new(0.0, 1.0), depth: Spring::default(), x });
+        self.shown.push(Shown { id, text, was_in_front: false, leaves_at: None, leaving: false, seen: Spring::new(0.0, 1.0), depth: Spring::default(), x });
         self.stack();
         self.shown.last_mut().into_iter().for_each(|added| added.depth.value = added.depth.target);
         let oldest = self.staying().map(|(id, _)| id).find(|id| self.keyboard != Some(*id));
@@ -157,6 +159,7 @@ impl Toaster {
         let (first, behind): (Vec<_>, Vec<_>) = self.shown.iter_mut().rev().filter(|s| !s.leaving).partition(|s| Some(s.id) == front);
         for (depth, shown) in first.into_iter().chain(behind).enumerate() {
             shown.depth.target = depth as f32;
+            shown.was_in_front |= Some(shown.id) == front;
         }
     }
 
@@ -210,7 +213,7 @@ impl Toaster {
 
     /// Starts and stops the time of each at `now`, and returns those whose time is over.
     pub fn count_down(&mut self, now: f64, is_held: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
-        for shown in self.shown.iter_mut().filter(|s| !s.leaving) {
+        for shown in self.shown.iter_mut().filter(|s| !s.leaving && s.was_in_front) {
             shown.leaves_at = if is_held(shown.id) { None } else { shown.leaves_at.or(Some(now + STAY)) };
         }
         self.shown.iter().filter(|s| s.leaves_at.is_some_and(|at| at <= now)).map(|s| s.id).collect()

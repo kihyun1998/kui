@@ -345,12 +345,14 @@ main.addEventListener('click', (event) => {
   schedule();
 });
 const KEYS = { ArrowLeft: 0, ArrowRight: 1, Home: 2, End: 3, ArrowUp: 4, ArrowDown: 5, Tab: 6 };
+const STEPS = { Home: 0, End: 1, ArrowUp: 2, ArrowDown: 3, PageUp: 4, PageDown: 5 };
 main.addEventListener('keydown', (event) => {
   const role = event.target.getAttribute('role');
   if (event.key === 'Enter' && (role === 'checkbox' || (event.repeat && event.target.matches('button')))) event.preventDefault();
-  if (!event.target.matches('[role=tab], [role^=menuitem], [aria-haspopup]')) return;
   if (event.ctrlKey || event.altKey || event.metaKey || (event.shiftKey && event.key !== 'Tab')) return;
-  if (!(event.key in KEYS) || !app.kui_key(KEYS[event.key])) return;
+  const isUsed = event.key in KEYS && event.target.matches('[role=tab], [role^=menuitem], [aria-haspopup]') && app.kui_key(KEYS[event.key]);
+  const scrolls = () => event.key in STEPS && !event.target.matches('input') && app.kui_scroll_dialog(STEPS[event.key]);
+  if (!isUsed && !scrolls()) return;
   event.preventDefault();
   schedule();
 });

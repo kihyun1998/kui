@@ -2,7 +2,7 @@ mod screen;
 
 use std::{cell::Cell, rc::Rc};
 
-use kui_core::{ATLAS_SIZE, Align, Color, Cx, Element, Key, MenuItem, Quad, Rect, Role, ScrollStep, Semantics, State, Theme, Toasts, Ui, View, button, checkbox, column, component, dialog, input, item, layer, list, menu, row, scroll, tabs, text, themed, toast};
+use kui_core::{ATLAS_SIZE, Align, Color, Cx, Element, Key, List, MenuItem, Quad, Rect, Role, ScrollStep, Semantics, State, Theme, Toasts, Ui, View, button, checkbox, column, component, dialog, input, item, layer, list, menu, row, scroll, tabs, text, themed, toast};
 use screen::*;
 
 const DANGER: Color = Color::rgb(196, 43, 43);
@@ -370,6 +370,31 @@ fn keys_do_not_scroll_a_dialog_behind_a_menu_or_another_modal_layer() {
 }
 
 #[test]
+fn a_platform_that_scrolls_by_itself_leaves_only_what_is_beside_the_keyboard_in_a_dialog() {
+    let after = |view: Element, label: &str| {
+        let mut ui = screen(view);
+        film(&mut ui, &mut 0.0, RED);
+        ui.set_focus(Some(find(&ui, label).id), true);
+        ui.frame(0.9);
+        let before = find(&ui, &long()).rect.y;
+        let took = ui.scroll_dialog(ScrollStep::Lines(1.0));
+        assert_eq!(ui.needs_frame(), took);
+        film(&mut ui, &mut 1.0, RED);
+        (took, before - find(&ui, &long()).rect.y)
+    };
+    let asks = |content: Element| dialog("title", content).buttons(button("no")).into_element();
+    assert_eq!(after(asks(text(long()).into_element()), "no"), (true, 40.0));
+    let inside = column((button("in"), text(long()))).into_element();
+    assert_eq!(after(asks(inside), "in"), (false, 0.0), "the platform scrolls what is around it");
+    let page = row((button("page"), column(scroll(text(long())).height(100.0)).width(200.0))).into_element();
+    assert_eq!(after(page, "page"), (false, 0.0));
+    let (mut ui, _) = asked(|| text(long()).into_element());
+    ui.scroll_dialog(ScrollStep::End);
+    film(&mut ui, &mut 1.0, RED);
+    assert!(!ui.scroll_dialog(ScrollStep::Lines(1.0)), "it is at its end");
+}
+
+#[test]
 fn keys_do_not_scroll_an_area_that_is_elsewhere() {
     let beside = || row((button("a"), column(scroll(text(long())).height(100.0)).width(200.0)));
     for view in [beside().into_element(), layer("plain", beside()).modal().into_element()] {
@@ -399,6 +424,83 @@ fn a_list_in_a_dialog_keeps_its_own_scrolling() {
     ui.scroll_step(ScrollStep::Start);
     film(&mut ui, &mut 1.0, RED);
     assert!(find(&ui, "n0").rect.y >= title(&ui).y + title(&ui).h);
+}
+
+fn rows() -> List {
+    list(1000, 20.0, |i| text(format!("n{i}")))
+}
+
+fn areas(ui: &Ui) -> Vec<Rect> {
+    ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).map(|s| s.rect).collect()
+}
+
+#[test]
+fn only_the_list_scrolls_in_a_dialog_that_has_one_anywhere() {
+    let contents: [fn() -> Element; 4] = [
+        || column((input("find", ""), rows())).gap(8.0).stretch().into_element(),
+        || column((input("find", ""), component(|_: &mut Cx| column(rows()).stretch()))).stretch().into_element(),
+        || column((input("find", ""), tabs("view", ["one"], 0, |_| rows()))).stretch().into_element(),
+        || component(|_: &mut Cx| column((input("find", ""), themed(lined(), rows()))).stretch()).into_element(),
+    ];
+    for (i, content) in contents.into_iter().enumerate() {
+        let (mut ui, surface) = asked(content);
+        assert_eq!((surface.y, surface.h, areas(&ui).len()), (8.0, 284.0, 1), "{i}");
+        let still = |ui: &Ui| [title(ui), find(ui, "find").rect, find(ui, "no").rect, areas(ui)[0]];
+        let before = still(&ui);
+        assert!(before[1].y >= before[0].y + before[0].h && before[3].y >= before[1].y + before[1].h && before[3].y + before[3].h <= before[2].y, "{i}: {before:?}");
+        for (x, y) in [(200.0, before[3].y + 5.0), (200.0, before[1].y + 5.0)] {
+            ui.scroll_by(x, y, 100.0, false);
+        }
+        ui.frame(9.0);
+        assert_eq!((find(&ui, "n6").rect.y, still(&ui)), (before[3].y + 20.0, before), "{i}: the input stays, also under the wheel");
+        ui.scroll_step(ScrollStep::End);
+        film(&mut ui, &mut 9.0, RED);
+        let last = find(&ui, "n999").rect;
+        assert!(last.y + last.h <= before[2].y && still(&ui) == before, "{i}: the keyboard on a button scrolls the list: {last:?}");
+    }
+}
+
+#[test]
+fn a_long_text_over_a_list_in_a_dialog_is_cut_and_its_title_and_buttons_stay_in_view() {
+    let (mut ui, surface) = asked(|| column((text(long()), rows())).stretch().into_element());
+    let no = find(&ui, "no").rect;
+    assert_eq!((surface.y, surface.h, title(&ui).y, no.y + no.h), (8.0, 284.0, 30.0, 270.0));
+    let ink = Theme::light().text.0;
+    let top = title(&ui).y + title(&ui).h;
+    let glyphs: Vec<_> = ui.frame(9.0).quads.iter().filter(|q| q.color == ink && q.params[2] == 1.0 && q.rect[1] > top).copied().collect();
+    let cut = glyphs.iter().filter(|q| q.clip[3] <= no.y - 16.0).count();
+    assert!(cut > 50 && glyphs.iter().all(|q| q.clip[3] <= no.y - 16.0 || q.rect[1] >= no.y), "{cut} of {}", glyphs.len());
+}
+
+#[test]
+fn a_dialog_goes_between_scrolling_its_content_and_leaving_that_to_a_list() {
+    let (mut ui, has_list, _) = with_state(false, |has_list| {
+        let content = if has_list { column((text("few"), rows())) } else { column(text(long())) };
+        themed(lined(), dialog("title", content.stretch()).buttons(button("no"))).into_element()
+    });
+    film(&mut ui, &mut 0.0, RED);
+    let top = find(&ui, &long()).rect.y;
+    ui.scroll_step(ScrollStep::Pages(1.0));
+    film(&mut ui, &mut 1.0, RED);
+    assert!(find(&ui, &long()).rect.y < top);
+    has_list.set(true);
+    ui.frame(9.0);
+    assert_eq!((find(&ui, "few").rect.y, find(&ui, "n0").rect.y, areas(&ui).len()), (top, top + 21.0, 1), "the way it had gone is no more");
+    has_list.set(false);
+    ui.frame(9.1);
+    assert_eq!((find(&ui, &long()).rect.y, areas(&ui).len()), (top, 1));
+    ui.scroll_step(ScrollStep::Pages(1.0));
+    film(&mut ui, &mut 9.2, RED);
+    assert!(find(&ui, &long()).rect.y < top, "and it scrolls again");
+}
+
+#[test]
+fn a_list_in_a_layer_over_a_dialog_leaves_the_scrolling_of_the_dialog_alone() {
+    let (mut ui, _) = asked(|| column((layer("over", rows().height(60.0)).below(), text(long()))).stretch().into_element());
+    let top = find(&ui, &long()).rect.y;
+    ui.scroll_step(ScrollStep::Pages(1.0));
+    film(&mut ui, &mut 1.0, RED);
+    assert!(areas(&ui).len() == 2 && find(&ui, &long()).rect.y < top, "{:?}", areas(&ui));
 }
 
 /// A window with a menu of three items, the second of which is chosen if `marked`, and what a person chose.
@@ -1389,6 +1491,79 @@ fn a_toast_that_has_the_keyboard_stays_in_front_and_a_newer_one_comes_in_behind_
     ui.frame(1.7);
     click_at(&mut ui, 1.8, x, y);
     assert_eq!(undone.borrow().clone(), ["b", "a"], "the pointer gets the one it sees");
+}
+
+/// A window at rest where the toast "a", which came at 1.0, has the keyboard.
+fn with_the_keyboard_on_a_toast() -> (Ui, Toasts) {
+    let (mut ui, toasts) = noticing();
+    ui.set_reduced_motion(true);
+    toasts.show(toast("a").action("undo", || ()));
+    ui.frame(1.0);
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    ui.frame(1.1);
+    (ui, toasts)
+}
+
+#[test]
+fn the_time_of_a_toast_that_came_in_behind_starts_when_it_comes_to_the_front() {
+    let (mut ui, toasts) = with_the_keyboard_on_a_toast();
+    toasts.show("b");
+    ui.frame(1.2);
+    assert_eq!((ui.wake_at(), ui.needs_frame()), (None, false), "it waits without a frame");
+    ui.frame(20.0);
+    assert_eq!(notices(&ui), ["a", "b"]);
+    ui.set_focus(Some(find(&ui, "page").id), true);
+    ui.frame(21.0);
+    assert_eq!(ui.wake_at(), Some(25.5));
+    ui.frame(25.4);
+    assert_eq!(notices(&ui), ["a", "b"]);
+    ui.frame(25.5);
+    assert!(notices(&ui).is_empty() && !ui.needs_frame());
+}
+
+#[test]
+fn each_toast_that_came_in_behind_gets_its_whole_time_in_front() {
+    let (mut ui, toasts) = with_the_keyboard_on_a_toast();
+    toasts.show("b");
+    toasts.show("c");
+    ui.frame(1.2);
+    ui.set_focus(Some(find(&ui, "page").id), true);
+    ui.frame(10.0);
+    assert_eq!(ui.wake_at(), Some(14.5));
+    ui.frame(14.5);
+    assert_eq!((notices(&ui), ui.wake_at(), ui.needs_frame()), (vec!["b".to_string()], Some(19.0), false));
+    ui.frame(19.0);
+    assert!(notices(&ui).is_empty() && ui.wake_at().is_none());
+}
+
+#[test]
+fn the_time_of_a_toast_that_was_in_front_runs_on_behind_another() {
+    let (mut ui, toasts) = noticing();
+    ui.set_reduced_motion(true);
+    toasts.show(toast("a").action("undo", || ()));
+    ui.frame(1.0);
+    toasts.show("b");
+    ui.frame(2.0);
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    ui.frame(3.0);
+    assert_eq!(ui.wake_at(), Some(6.5), "b was in front before the keyboard came to a");
+    ui.frame(6.5);
+    assert_eq!(notices(&ui), ["a"]);
+}
+
+#[test]
+fn the_time_of_a_toast_that_was_held_starts_again_also_behind_another() {
+    let (mut ui, toasts) = noticing();
+    ui.set_reduced_motion(true);
+    toasts.show(toast("a").action("undo", || ()));
+    toasts.show("b");
+    ui.pointer_moved(60.0, 240.0);
+    ui.frame(1.0);
+    ui.pointer_moved(60.0, 240.0);
+    ui.frame(2.0);
+    ui.set_focus(Some(find(&ui, "undo").id), true);
+    ui.frame(3.0);
+    assert_eq!(ui.wake_at(), Some(7.5), "b was held by the pointer until a came to the front");
 }
 
 #[test]

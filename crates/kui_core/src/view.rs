@@ -742,11 +742,13 @@ impl View for Input {
 pub struct Scroll {
     pub(crate) child: Option<Box<Element>>,
     pub(crate) height: Option<f32>,
+    /// Whether a list inside, however deep, scrolls instead of it.
+    pub(crate) leaves_to_list: bool,
 }
 
 /// Lets `view` scroll when it is taller than its space. Everything inside is built, so use [`list`] for many rows.
 pub fn scroll(view: impl View) -> Scroll {
-    Scroll { child: Some(Box::new(view.into_element())), height: None }
+    Scroll { child: Some(Box::new(view.into_element())), height: None, leaves_to_list: false }
 }
 
 impl Scroll {

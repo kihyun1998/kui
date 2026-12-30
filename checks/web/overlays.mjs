@@ -53,6 +53,15 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
   const last = await page.box(words);
   ok('in a short window its title and buttons are in view', [still[0] >= 0, still[2] + 36 <= 200], [true, true]);
   ok('and only its text scrolls, up to its end', [await places(), last.y < top, last.y + last.h <= still[1]], [still, true, true]);
+  await page.resize(190, 175);
+  await settle();
+  const went = [];
+  for (const [key, code] of [['End', 35], ['Home', 36], ['ArrowDown', 40], ['ArrowUp', 38], ['PageDown', 34], ['PageUp', 33]]) {
+    await page.key(key, code);
+    await sleep(250);
+    went.push(await run(`document.querySelector('[role=dialog] .scroll').scrollTop`));
+  }
+  ok('the keys scroll it from a button, which keeps the keyboard', [went[0] > 40, went.slice(1), await focused()], [true, [0, 40, 0, 40, 0], '취소']);
   await page.key(...ESCAPE);
   await page.resize(560, 780);
   await settle();

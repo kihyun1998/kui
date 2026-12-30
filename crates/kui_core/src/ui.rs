@@ -13,11 +13,13 @@ use crate::{
     theme::{Paint, Theme},
     tick::Mark,
     toast::Toaster,
-    tooltip::{self, Reached, Tooltip},
+    tooltip::Tooltip,
     view::{self, Align, Axis, Element, FONT_SIZE, Flex, Kind, LINE_HEIGHT, LayerKind, Look, Placement, Press, PressKind, Render, ToggleKind, View, Weight},
 };
 
 mod overlay;
+mod toast;
+mod tooltip;
 
 pub type NodeId = u64;
 
@@ -262,7 +264,8 @@ enum Content {
     },
     Scroll {
         view: view::Scroll,
-        scroller: Scroller,
+        /// `None` while a list in it scrolls instead.
+        scroller: Option<Scroller>,
     },
     List {
         view: view::List,
@@ -277,6 +280,24 @@ enum Content {
         render: Render,
         cells: Vec<Cell>,
     },
+}
+
+impl Content {
+    fn scroller(&self) -> Option<&Scroller> {
+        match self {
+            Content::Scroll { scroller, .. } => scroller.as_ref(),
+            Content::List { scroller, .. } => Some(scroller),
+            _ => None,
+        }
+    }
+
+    fn scroller_mut(&mut self) -> Option<&mut Scroller> {
+        match self {
+            Content::Scroll { scroller, .. } => scroller.as_mut(),
+            Content::List { scroller, .. } => Some(scroller),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -593,7 +614,7 @@ impl Ui {
             Kind::Themed(theme, child) => (Content::Themed(theme), vec![*child], false),
             Kind::Scroll(mut view) => {
                 let child = view.child.take().into_iter().map(|c| *c).collect();
-                (Content::Scroll { view, scroller: Scroller::default() }, child, false)
+                (Content::Scroll { view, scroller: Some(Scroller::default()) }, child, false)
             }
             Kind::List(view) => (Content::List { view, scroller: Scroller::default(), rows: 0..0, count: 0, changed: false }, Vec::new(), false),
             Kind::Layer(mut view) => {
@@ -689,10 +710,11 @@ impl Ui {
 
     fn describe_again(&mut self, id: NodeId) {
         let node = self.nodes.get_mut(&id).expect("mounted");
-        match &mut node.content {
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => scroller.moved = true,
-            Content::Input { scroll, native: true, .. } => *scroll = 0.0,
-            _ => {}
+        if let Some(scroller) = node.content.scroller_mut() {
+            scroller.moved = true;
+        }
+        if let Content::Input { scroll, native: true, .. } = &mut node.content {
+            *scroll = 0.0;
         }
         node.children.clone().into_iter().for_each(|c| self.describe_again(c));
     }
@@ -845,6 +867,35 @@ impl Ui {
             Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
             Content::Layer(_) | Content::TabList { .. } | Content::Tab | Content::Mark { .. } => Claim::Fixed,
         }
+    }
+
+    fn has_list(&self, id: NodeId) -> bool {
+        match self.nodes[&id].content {
+            Content::List { .. } => true,
+            Content::Layer(_) => false,
+            _ => self.nodes[&id].children.iter().any(|c| self.has_list(*c)),
+        }
+    }
+
+    fn measure_scroll(&mut self, id: NodeId, room: Room) -> [f32; 2] {
+        let Content::Scroll { view, .. } = &self.nodes[&id].content else { return [0.0; 2] };
+        let (set, leaves) = (view.height, view.leaves_to_list && self.has_list(id));
+        let node = self.nodes.get_mut(&id).expect("mounted");
+        let Content::Scroll { scroller, .. } = &mut node.content else { return [0.0; 2] };
+        let most = if leaves {
+            *scroller = None;
+            room.most[1]
+        } else {
+            scroller.get_or_insert_default();
+            f32::INFINITY
+        };
+        let inside = Room { most: [room.most[0], most], exact: [room.exact[0], false], ..room };
+        let [w, h] = node.children.first().copied().map_or([0.0; 2], |c| self.measure(c, inside));
+        let height = room.scrolling_height(set, self.height, h);
+        if let (false, Some(scroller)) = (room.size_only, self.scroller_mut(id)) {
+            scroller.fit(height, f64::from(h));
+        }
+        [room.fit([w, h])[0], height]
     }
 
     /// Builds the rows in view and drops the others.
@@ -1014,16 +1065,7 @@ impl Ui {
             Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => {
                 node.children.clone().into_iter().map(|c| self.measure(c, room)).fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
             }
-            Content::Scroll { view, .. } => {
-                let set = view.height;
-                let inside = Room { most: [max_w, f32::INFINITY], exact: [room.exact[0], false], ..room };
-                let [w, h] = node.children.first().copied().map_or([0.0; 2], |c| self.measure(c, inside));
-                let height = room.scrolling_height(set, self.height, h);
-                if let (false, Some(scroller)) = (room.size_only, self.scroller_mut(id)) {
-                    scroller.fit(height, f64::from(h));
-                }
-                [room.fit([w, h])[0], height]
-            }
+            Content::Scroll { .. } => self.measure_scroll(id, room),
             Content::List { .. } => self.measure_list(id, room),
             Content::Layer(_) if room.size_only => [0.0; 2],
             Content::Layer(view) if view.kind == LayerKind::Menu => [0.0; 2],
@@ -1197,102 +1239,8 @@ impl Ui {
         mem::take(&mut self.focus_moved).then(|| self.focused())
     }
 
-    fn has_tooltip(&self, id: NodeId) -> bool {
-        self.live(id).is_some_and(|node| node.tooltip.is_some())
-    }
-
-    /// What the tooltip for a view under the pointer belongs to: that view, or the row that a tab is in.
-    fn explained(&self, id: NodeId) -> Option<NodeId> {
-        Some(self.tab_list(id).unwrap_or(id)).filter(|id| self.has_tooltip(*id))
-    }
-
-    /// Whether the pointer is on the tooltip, or on its way there.
-    fn holds_tooltip(&self) -> bool {
-        self.pointer.is_some_and(|(x, y)| self.tooltip.covers(x, y) || self.hovered.is_none() && self.tooltip.holds(x, y))
-    }
-
-    /// Whether some of a view is not scrolled away.
-    fn is_in_view(&self, id: NodeId) -> bool {
-        let r = self.nodes[&id].rect;
-        self.scrollers_around(id).iter().map(|area| self.nodes[area].rect).all(|area| r.y < area.y + area.h && r.y + r.h > area.y)
-    }
-
-    fn follow_tooltip(&mut self, now: f64) {
-        if self.tooltip.owner.is_some_and(|id| !self.has_tooltip(id) || !self.is_in_view(id)) {
-            self.tooltip.dismiss();
-        }
-        let hovered = self.hovered.and_then(|id| self.explained(id));
-        let focused = self.focused.filter(|id| self.focus_ring && self.has_tooltip(*id));
-        self.tooltip.reach(Reached { hovered, focused, held: self.holds_tooltip() }, now);
-        let Some((id, node)) = self.tooltip.owner.and_then(|id| Some((id, self.nodes.get(&id)?))) else { return };
-        let (Some(text), theme) = (&node.tooltip, self.theme_of(id)) else { return };
-        let width = self.text.run(text, tooltip::STYLE).width;
-        self.tooltip.put(node.rect, text, width, [self.width, self.height], theme);
-    }
-
-    /// The toast that a view is in.
-    fn toast_of(&self, id: NodeId) -> Option<NodeId> {
-        let top = std::iter::successors(Some(id), |id| self.nodes[id].parent).last()?;
-        self.toaster.staying().any(|(toast, _)| toast == top).then_some(top)
-    }
-
-    /// The toast in front, if a point is on it.
-    fn toast_at(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.toaster.front().filter(|id| self.nodes[id].rect.contains(x, y))
-    }
-
-    fn pointed_toast(&self) -> Option<NodeId> {
-        self.pointer.and_then(|(x, y)| self.toast_at(x, y))
-    }
-
-    fn place_toasts(&mut self, theme: &Rc<Theme>) {
-        for id in self.toaster.all() {
-            let w = Toaster::width(self.width);
-            let [_, h] = self.measure(id, Room { exact: [true, false], ..Room::up_to([w, self.height]) });
-            let rest = Toaster::rest(w, h, [self.width, self.height]);
-            self.nodes.get_mut(&id).expect("mounted").rect = rest;
-            let mut spot = Spot::default();
-            (spot.at, spot.theme) = ([rest.x, rest.y], theme.clone());
-            self.place(id, spot);
-        }
-    }
-
-    fn count_down(&mut self, now: f64) {
-        self.toaster.pointed = self.pointed_toast();
-        let holders = [self.toaster.pointed, self.toaster.keyboard, self.grip.map(|(id, _)| id)];
-        for id in self.toaster.count_down(now, |id| holders.contains(&Some(id))) {
-            self.close_toast(id, None);
-        }
-    }
-
-    fn close_toast(&mut self, id: NodeId, side: Option<f32>) {
-        let has_keyboard = self.toaster.keyboard == Some(id);
-        if !self.toaster.leave(id, side) {
-            return;
-        }
-        if has_keyboard {
-            self.move_focus_to(self.toaster.before);
-        }
-        self.nodes.get_mut(&id).expect("mounted").leaving = true;
-        self.let_go_inside(id);
-        self.stale = true;
-    }
-
-    fn paint_toasts(&mut self, theme: &Rc<Theme>) {
-        for (i, id) in self.toaster.back_to_front() {
-            let (grown, opacity) = self.toaster.drawn(i, self.nodes[&id].rect);
-            self.scene.begin_layer(opacity);
-            self.paint(id, &Around { theme: theme.clone(), ground: theme.background, opacity, shift: [0.0; 2], slide: [0.0; 2], grown: Some(grown) });
-        }
-        self.scene.begin_layer(1.0);
-    }
-
     fn scroll_on(&mut self, dt: f32) -> bool {
-        let step = |node: &mut Node| match &mut node.content {
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => scroller.animate(dt),
-            _ => false,
-        };
-        self.nodes.values_mut().fold(false, |moving, n| moving | step(n))
+        self.nodes.values_mut().filter_map(|node| node.content.scroller_mut()).fold(false, |moving, scroller| moving | scroller.animate(dt))
     }
 
     /// Moves everything on by `dt`, and what a hand drags by the time that has `passed`.
@@ -1462,17 +1410,11 @@ impl Ui {
     }
 
     fn scroller(&self, id: NodeId) -> Option<&Scroller> {
-        match &self.nodes.get(&id)?.content {
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => Some(scroller),
-            _ => None,
-        }
+        self.nodes.get(&id)?.content.scroller()
     }
 
     fn scroller_mut(&mut self, id: NodeId) -> Option<&mut Scroller> {
-        match &mut self.nodes.get_mut(&id)?.content {
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => Some(scroller),
-            _ => None,
-        }
+        self.nodes.get_mut(&id)?.content.scroller_mut()
     }
 
     /// Scrolling areas under a point that are not blocked, from the innermost out.
@@ -1520,6 +1462,15 @@ impl Ui {
         }
     }
 
+    /// Scrolls the area in the same dialog as the focused view, for a platform that scrolls the areas around that by itself.
+    /// Returns `false` when it did not move, or when the view is in an area itself.
+    pub fn scroll_dialog(&mut self, step: ScrollStep) -> bool {
+        let beside = self.focused.filter(|id| self.scrollers_around(*id).is_empty()).and_then(|id| self.area_beside(id));
+        let moved = beside.and_then(|id| self.scroller_mut(id)).is_some_and(|s| s.step(step));
+        self.stale |= moved;
+        moved
+    }
+
     /// The areas that a view scrolls with. A layer is over them and does not.
     fn scrollers_around(&self, id: NodeId) -> Vec<NodeId> {
         let around = std::iter::successors(self.nodes[&id].parent, |p| self.nodes[p].parent);
@@ -1536,10 +1487,7 @@ impl Ui {
 
     /// The areas kui scrolled by itself since the last call, for a platform that also scrolls them.
     pub fn take_scroll_moves(&mut self) -> Vec<(NodeId, f64)> {
-        let moved = |(id, node): (&NodeId, &mut Node)| match &mut node.content {
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => mem::take(&mut scroller.moved).then_some((*id, scroller.state.offset)),
-            _ => None,
-        };
+        let moved = |(id, node): (&NodeId, &mut Node)| node.content.scroller_mut().and_then(|s| mem::take(&mut s.moved).then_some((*id, s.state.offset)));
         self.nodes.iter_mut().filter_map(moved).collect()
     }
 
@@ -2165,7 +2113,7 @@ impl Ui {
                 container,
                 ..Semantics::new(id, Role::Input, view.label.clone(), node.rect).in_style(INPUT_FONT)
             }),
-            Content::Scroll { scroller, .. } | Content::List { scroller, .. } => {
+            Content::Scroll { scroller: Some(scroller), .. } | Content::List { scroller, .. } => {
                 let scroll = ScrollState { offset: scroller.snapped(self.scale), ..scroller.state };
                 out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect) });
                 container = Some(id);
