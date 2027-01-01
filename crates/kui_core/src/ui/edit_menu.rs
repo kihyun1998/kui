@@ -1,6 +1,6 @@
 //! What a running screen does for the menu of a text input.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use super::{Content, NodeId, Ui};
 use crate::{
@@ -82,7 +82,12 @@ impl Ui {
         [EditAct::Cut, EditAct::Copy, EditAct::Paste, EditAct::SelectAll].into_iter().filter(usable).collect()
     }
 
-    pub(super) fn answer_edit_menu(&mut self) {
+    pub(super) fn run_action(&mut self, action: Rc<dyn Fn()>) {
+        action();
+        self.answer_edit_menu();
+    }
+
+    fn answer_edit_menu(&mut self) {
         let Some(Answer { input, act }) = self.answered.take() else { return };
         let Some(node) = self.nodes.get_mut(&input) else { return };
         std::mem::take(&mut node.children).into_iter().for_each(|menu| self.remove(menu));

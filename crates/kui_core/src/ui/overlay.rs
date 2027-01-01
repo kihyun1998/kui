@@ -50,10 +50,9 @@ impl Ui {
     }
 
     pub(super) fn close_menu(&mut self) -> bool {
-        let Some(menu) = self.focused_menu().and_then(|menu| self.layer(menu)) else { return false };
-        let closed = menu.on_dismiss.clone().inspect(|close| close()).is_some();
-        self.answer_edit_menu();
-        closed
+        let Some(close) = self.focused_menu().and_then(|menu| self.layer(menu)?.on_dismiss.clone()) else { return false };
+        self.run_action(close);
+        true
     }
 
     pub(super) fn press_key_in(&mut self, menu: NodeId, item: NodeId, key: Key) -> bool {

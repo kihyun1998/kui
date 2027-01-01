@@ -1561,8 +1561,7 @@ impl Ui {
         for id in self.layers.iter().rev() {
             let Content::Layer(layer) = &self.nodes[id].content else { continue };
             if let Some(action) = layer.on_dismiss.clone() {
-                action();
-                self.answer_edit_menu();
+                self.run_action(action);
                 return true;
             }
             if layer.modal {
@@ -1832,9 +1831,8 @@ impl Ui {
                     self.close_toast(toast, None);
                 }
                 if let Some(action) = action {
-                    action();
+                    self.run_action(action);
                 }
-                self.answer_edit_menu();
             }
             Some(Content::Toggle { on, .. }) => self.turn(id, !on),
             Some(Content::Tab) => {
