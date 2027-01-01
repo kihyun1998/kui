@@ -34,6 +34,10 @@ pub fn on_the_way(places: &[f32]) -> usize {
     places.iter().filter(|x| ends.iter().all(|e| (*x - e).abs() > 2.0)).count()
 }
 
+pub fn middle(s: &Semantics) -> (f32, f32) {
+    (s.rect.x + s.rect.w / 2.0, s.rect.y + s.rect.h / 2.0)
+}
+
 /// Uses one window the way a person does, and reads what is on its screen.
 pub struct Hand<'a> {
     pub ui: &'a Ui,
@@ -169,8 +173,8 @@ impl<'a> Hand<'a> {
 
     /// Clicks the `n`th button with this label, counted from 0.
     pub fn press(&self, label: &str, n: usize) {
-        let r = self.buttons(label).nth(n).unwrap_or_else(|| panic!("button {n} called {label} is on screen")).rect;
-        self.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = middle(self.buttons(label).nth(n).unwrap_or_else(|| panic!("button {n} called {label} is on screen")));
+        self.click(x, y);
     }
 
     pub fn key(&self, key: (&str, u16)) {
@@ -248,6 +252,10 @@ impl<'a> Hand<'a> {
 
     pub fn shows(&self, role: Role) -> bool {
         self.screen.iter().any(|s| s.role == role)
+    }
+
+    pub fn texts(&self, role: Role) -> Vec<String> {
+        self.screen.iter().filter(|s| s.role == role).map(|s| s.label.clone()).collect()
     }
 
     /// The first scrolling area on screen.

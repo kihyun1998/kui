@@ -7,7 +7,7 @@ use objc2_app_kit::{NSEvent, NSPasteboard, NSPasteboardItem, NSPasteboardTypeStr
 use objc2_foundation::{NSArray, NSString};
 
 use crate::{
-    hand::{DOWN, ENTER, ESCAPE, Hand},
+    hand::{DOWN, ENTER, ESCAPE, Hand, middle},
     script::{FRAME, SETTLE, Step, play},
 };
 
@@ -95,10 +95,6 @@ fn on(h: &Hand, kept: &Kept, byte: usize) -> (f32, f32) {
     (held.left + character.x + character.width * 0.4, r.y + r.h / 2.0)
 }
 
-fn items(h: &Hand) -> Vec<String> {
-    h.screen.iter().filter(|s| s.role == Role::MenuItem).map(|s| s.label.clone()).collect()
-}
-
 fn in_field(h: &Hand) -> bool {
     h.focused().is_some_and(|s| s.label == FIELD && s.role == Role::Input)
 }
@@ -175,7 +171,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         let (x, y) = on(h, s, 8);
         let r = h.find(Role::Menu, FIELD).rect;
         s.ok("a right click selects the word and opens a menu at the pointer", s.selected() == Some(COPIED) && (r.x - x).abs() < 1.0 && (r.y - y).abs() < 1.0);
-        s.ok("the menu offers the four actions in the language of the app", items(h) == ["잘라내기", "복사", "붙여넣기", "모두 선택"]);
+        s.ok("the menu offers the four actions in the language of the app", h.texts(Role::MenuItem) == ["잘라내기", "복사", "붙여넣기", "모두 선택"]);
         s.frames = 0;
     }));
     then(SETTLE * 2, Box::new(|h, s| {
@@ -204,8 +200,8 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.right_click(x, y, false);
     }));
     then(SETTLE, Box::new(|h, _| {
-        let r = h.find(Role::MenuItem, "잘라내기").rect;
-        h.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = middle(h.find(Role::MenuItem, "잘라내기"));
+        h.click(x, y);
     }));
     then(SETTLE, Box::new(|h, s| {
         s.ok("a click on an item does it", value(h) == "hello  again" && copied().as_deref() == Some(COPIED));

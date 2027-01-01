@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use kui_core::{Quad, Rect, Role, Semantics, Theme, Ui, component};
+use kui_core::{Quad, Rect, Role, Theme, Ui, component};
 use kui_desktop::Moment;
 
 use crate::{
-    hand::{DOWN, END, ENTER, ESCAPE, HOME, Hand, TAB, UP, on_the_way},
+    hand::{DOWN, END, ENTER, ESCAPE, HOME, Hand, TAB, UP, middle, on_the_way},
     script::{FRAME, SETTLE, Step, play_in},
 };
 
@@ -49,14 +49,6 @@ fn watch(moment: Moment, ui: &mut Ui, kept: &mut Kept) {
 
 fn focused(h: &Hand, label: &str) -> bool {
     h.focused().is_some_and(|s| s.label == label)
-}
-
-fn texts(h: &Hand, role: Role) -> Vec<String> {
-    h.screen.iter().filter(|s| s.role == role).map(|s| s.label.clone()).collect()
-}
-
-fn middle(s: &Semantics) -> (f32, f32) {
-    (s.rect.x + s.rect.w / 2.0, s.rect.y + s.rect.h / 2.0)
 }
 
 fn hover(h: &Hand, label: &str) {
@@ -112,7 +104,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.press("지우기", 0);
     }));
     then(LONG, Box::new(|h, s| {
-        s.ok("its button closes it and a toast comes up over many frames", !h.shows(Role::Modal) && texts(h, Role::Status) == ["이슈를 지웠습니다"] && on_the_way(&s.toast_y) >= 4);
+        s.ok("its button closes it and a toast comes up over many frames", !h.shows(Role::Modal) && h.texts(Role::Status) == ["이슈를 지웠습니다"] && on_the_way(&s.toast_y) >= 4);
         h.press(SORT, 0);
     }));
     then(LONG, Box::new(|h, s| {
@@ -135,7 +127,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.key(ENTER);
     }));
     then(SETTLE, Box::new(|h, s| {
-        s.ok("Enter chooses, and the keyboard returns", !h.shows(Role::Menu) && focused(h, SORT) && texts(h, Role::Text).iter().any(|t| t == "고른 순서: 오래된순"));
+        s.ok("Enter chooses, and the keyboard returns", !h.shows(Role::Menu) && focused(h, SORT) && h.texts(Role::Text).iter().any(|t| t == "고른 순서: 오래된순"));
         h.key(DOWN);
     }));
     then(SETTLE, Box::new(|h, s| {
@@ -151,12 +143,12 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.click(x, y);
     }));
     then(SETTLE, Box::new(|h, s| {
-        s.ok("a click chooses", !h.shows(Role::Menu) && texts(h, Role::Text).iter().any(|t| t == "고른 순서: 이름순"));
+        s.ok("a click chooses", !h.shows(Role::Menu) && h.texts(Role::Text).iter().any(|t| t == "고른 순서: 이름순"));
         hover(h, "저장");
     }));
     then(Duration::from_millis(200), Box::new(|h, s| s.ok("a tooltip waits", !h.shows(Role::Tooltip))));
     then(LONG, Box::new(|h, s| {
-        s.ok("and then shows", texts(h, Role::Tooltip) == ["이 이슈를 저장합니다"]);
+        s.ok("and then shows", h.texts(Role::Tooltip) == ["이 이슈를 저장합니다"]);
         s.frames = 0;
     }));
     then(SETTLE, Box::new(|h, s| {
@@ -164,7 +156,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         hover(h, "공유");
     }));
     then(Duration::from_millis(100), Box::new(|h, s| {
-        s.ok("it goes on to a neighbour at once", texts(h, Role::Tooltip) == ["주소를 복사합니다"]);
+        s.ok("it goes on to a neighbour at once", h.texts(Role::Tooltip) == ["주소를 복사합니다"]);
         h.key(ESCAPE);
     }));
     then(SETTLE, Box::new(|h, s| {
@@ -182,7 +174,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.press("되돌리기", 0);
     }));
     then(SETTLE, Box::new(|h, s| {
-        s.ok("its action runs and closes it", !h.shows(Role::Status) && texts(h, Role::Text).iter().any(|t| t == "담은 이슈: 0"));
+        s.ok("its action runs and closes it", !h.shows(Role::Status) && h.texts(Role::Text).iter().any(|t| t == "담은 이슈: 0"));
         h.press(SAVE, 0);
     }));
     then(LONG, Box::new(|h, _| {
@@ -201,7 +193,7 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
         h.let_go(x + 160.0, y);
     }));
     then(LONG, Box::new(|h, s| {
-        s.ok("it leaves when it is let go far enough", !h.shows(Role::Status) && texts(h, Role::Text).iter().any(|t| t == "담은 이슈: 1"));
+        s.ok("it leaves when it is let go far enough", !h.shows(Role::Status) && h.texts(Role::Text).iter().any(|t| t == "담은 이슈: 1"));
         h.hover(5.0, 5.0);
     }));
     then(LONG, Box::new(|_, s| s.frames = 0));
