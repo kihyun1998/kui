@@ -68,5 +68,5 @@ pub fn mail(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(mail).title("kui 긴 목록").size(560.0, 640.0).font(*include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(mail).title("kui 긴 목록").size(560.0, 640.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

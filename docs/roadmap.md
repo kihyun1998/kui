@@ -5,7 +5,7 @@ kui is a free, open source Rust UI framework with a component library in the spi
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
 2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go, and a description of the desktop window for VoiceOver on macOS.
 3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list, Dialog, Dropdown menu, Tooltip, Toast.
-4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
+4. **Before release:** Windows and Linux used by a person at a real computer ([#11](https://github.com/kihyun1998/kui/issues/11)); Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
 Mobile and embedded Linux come after the first release.
 
@@ -21,7 +21,7 @@ Mobile and embedded Linux come after the first release.
   - what an area is that only scrolls, outside a menu and a dialog: it arrives as an unknown kind
 - An app must bring its own font. System fonts and loading fonts in slices are not built.
 - Colour emoji are not drawn.
-- Desktop Korean input was tried by hand on macOS only: finishing a syllable with an arrow, Enter or Tab, clicking away while composing, and copy, paste and select all on the Korean layout. Windows and Linux are untried.
+- Desktop Korean input was tried by hand on macOS only: finishing a syllable with an arrow, Enter or Tab, clicking away while composing, and copy, paste and select all on the Korean layout. Windows and Linux are untried, and on Windows the caret of a composition is expected to be in the wrong place ([#11](https://github.com/kihyun1998/kui/issues/11)).
 - Text fields have no undo, no double-click selection and no right-click menu on the desktop.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
 - Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find only reaches the rows in view. A screen reader in a browser reaches only those as well. On macOS the next item past them is there too, and going to it scrolls.
@@ -33,8 +33,22 @@ Mobile and embedded Linux come after the first release.
 - No control can be disabled, and a checkbox cannot be partly on.
 - A tab set does not wrap or scroll its names, so they can be wider than the window.
 - A view that is partly transparent lets its overlapping parts show through each other, so a bordered box looks slightly tinted while it fades.
-- Reduced motion follows the system on macOS and the web only.
+- Reduced motion follows the system on Linux only where the desktop answers through xdg-desktop-portal. Elsewhere on Linux the app moves.
 - Scrolling is vertical only, and does not stretch past the end on macOS.
+
+## Windows and Linux
+
+Run on GitHub's runners for every push since 2027-01-01, and by no person yet:
+
+| | Windows Server 2025 | Ubuntu 26.04, Wayland | Ubuntu 26.04, X11 |
+|---|---|---|---|
+| Tests, with what they draw | pass | pass | the same tests |
+| A window opens, draws and closes | yes | yes, also with OpenGL only | yes |
+| Less motion follows the system | yes | yes, GNOME's settings | not run |
+
+The seven examples were opened there once as well, on 2027-01-01. Text and components looked right in photographs of the screen: two examples on Windows, two under Wayland and all seven under X11. Closed from outside, as the close button does, all seven on Windows and the two tried under X11 ended without an error.
+
+All of it was drawn by software, since the runners have no graphics card. Not run there: a real graphics card, a mouse, a keyboard, Korean input, the clipboard, screen readers, displays with different scales, and a whole Linux desktop such as GNOME or KDE. [#11](https://github.com/kihyun1998/kui/issues/11) is where a person checks these.
 
 ## Measurements
 

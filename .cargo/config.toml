@@ -1,3 +1,4 @@
 [alias]
 web = "run -q -p xtask -- web"
 check-mac = "run -q --profile check-app -p check_mac --"
+check-window = "run -q -p check_window --"

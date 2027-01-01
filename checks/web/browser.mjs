@@ -20,7 +20,7 @@ function serve(folder) {
 
 async function connect(profile) {
   const file = path.join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     await sleep(100);
     if (!fs.existsSync(file)) continue;
     const port = fs.readFileSync(file, 'utf8').split('\n')[0];
@@ -37,8 +37,10 @@ export async function check(example, { width, height, seconds = 50 }, body) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'kui-check-'));
   const shots = path.join(root, 'target/checks');
   fs.mkdirSync(shots, { recursive: true });
-  const flags = ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`];
-  if (process.platform === 'darwin') flags.push('--use-angle=metal', '--enable-gpu');
+  const drawing = process.platform === 'darwin'
+    ? ['--use-angle=metal', '--enable-gpu']
+    : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+  const flags = ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...drawing];
   const browser = spawn(chrome, [...flags, 'about:blank'], { stdio: 'ignore' });
   let failed = 0;
   const finish = async () => {
@@ -78,6 +80,10 @@ export async function check(example, { width, height, seconds = 50 }, body) {
       if (exceptionDetails) throw new Error(`${exceptionDetails.exception?.description}\nin ${expression}`);
       return result.value;
     };
+    const settled = async () => {
+      await sleep(150);
+      await run('new Promise((done) => nativeFrame(() => nativeFrame(done)))');
+    };
     const ok = (name, value, wanted = true) => {
       const same = JSON.stringify(value) === JSON.stringify(wanted);
       if (!same) failed++;
@@ -94,28 +100,28 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         await page.hover(x, y);
         await mouse('mousePressed', x, y);
         await mouse('mouseReleased', x, y);
-        await sleep(150);
+        await settled();
       },
       async key(key, keyCode, text, autoRepeat = false) {
         const event = { key, code: key, windowsVirtualKeyCode: keyCode };
         await send('Input.dispatchKeyEvent', { type: 'keyDown', text, autoRepeat, ...event });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-        await sleep(150);
+        await settled();
       },
       /** Holds Enter down until it has repeated three times. */
       async holdEnter() {
         const event = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
         for (const autoRepeat of [false, true, true, true]) await send('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', autoRepeat, ...event });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-        await sleep(150);
+        await settled();
       },
       async compose(text) {
         await send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
-        await sleep(120);
+        await settled();
       },
       async insert(text) {
         await send('Input.insertText', { text });
-        await sleep(150);
+        await settled();
       },
       box: (element) => run(`(() => { const r = (${element}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 } })()`),
       button: (label, n = 0) => `[...document.querySelectorAll('main button')].filter((b) => b.textContent === '${label}')[${n}]`,
@@ -143,6 +149,7 @@ export async function check(example, { width, height, seconds = 50 }, body) {
     };
     for (const domain of ['Runtime', 'Log', 'Page', 'Performance']) await send(`${domain}.enable`);
     await page.resize(width, height);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.nativeFrame = requestAnimationFrame' });
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     for (let i = 0; i < 100 && !(await run(`!!document.querySelector('main [data-id]')`)); i++) await sleep(100);
     await sleep(500);

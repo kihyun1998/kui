@@ -33,5 +33,5 @@ fn form(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(form).title("kui 입력").size(520.0, 480.0).font(*include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(form).title("kui 입력").size(520.0, 480.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

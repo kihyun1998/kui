@@ -1,0 +1,119 @@
+name: check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  APT: sudo apt-get -qy -o Acquire::Retries=5 -o Acquire::http::Timeout=10
+  RUSTUP_TOOLCHAIN: 1.97.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: &once github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --component clippy
+      - &cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install a software GPU driver
+        if: runner.os == 'Linux'
+        run: $APT update && $APT install --no-install-recommends mesa-vulkan-drivers
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+
+  window-linux:
+    if: *once
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      WAYLAND: cage -- env -u DISPLAY
+      PORTAL: gdbus wait --session --activate --timeout 30 org.freedesktop.portal.Desktop
+      XDG_CURRENT_DESKTOP: GNOME
+      WLR_BACKENDS: headless
+      WLR_RENDERER: pixman
+      XDG_RUNTIME_DIR: ${{ github.workspace }}/target/run
+    steps:
+      - *checkout
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal
+      - *cache
+      - run: cargo build -p check_window
+      - name: Install a desktop
+        run: >-
+          $APT update && $APT install --no-install-recommends
+          mesa-vulkan-drivers libegl1 libgl1-mesa-dri cage xvfb xauth libxkbcommon-x11-0
+          dbus-daemon xdg-desktop-portal xdg-desktop-portal-gnome gsettings-desktop-schemas dconf-gsettings-backend
+      - run: mkdir -p -m 700 $XDG_RUNTIME_DIR
+      - name: Open under Wayland
+        run: $WAYLAND cargo check-window open
+      - name: Open under Wayland with OpenGL only
+        if: ${{ !cancelled() }}
+        run: VK_DRIVER_FILES=/dev/null $WAYLAND cargo check-window open
+      - name: Open under X11
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a cargo check-window open
+      - name: Move where no desktop offers a setting for less motion
+        if: ${{ !cancelled() }}
+        run: $WAYLAND cargo check-window moves
+      - name: Follow "Reduced motion" of GNOME
+        if: ${{ !cancelled() }}
+        run: $WAYLAND dbus-run-session -- bash -c "$PORTAL && cargo check-window follows org.gnome.desktop.a11y.interface reduced-motion reduce no-preference"
+      - name: Follow "enable-animations", which older desktops have
+        if: ${{ !cancelled() }}
+        run: $WAYLAND dbus-run-session -- bash -c "$PORTAL && cargo check-window follows org.gnome.desktop.interface enable-animations false true"
+      - name: Reduce motion once a slow desktop has answered
+        if: ${{ !cancelled() }}
+        run: >-
+          $WAYLAND dbus-run-session -- bash -c
+          "gsettings set org.gnome.desktop.interface enable-animations false && $PORTAL && pkill -STOP -x xdg-desktop-por
+          && { (sleep 6; pkill -CONT -x xdg-desktop-por) & cargo check-window stops; }"
+
+  window-windows:
+    if: *once
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal
+      - *cache
+      - run: cargo build -p check_window
+      - name: Open
+        run: cargo check-window open
+      - name: Follow the setting for less motion
+        if: ${{ !cancelled() }}
+        run: cargo check-window follows
+
+  web:
+    if: *once
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --target wasm32-unknown-unknown
+      - *cache
+      - run: node checks/web/run.mjs
+        env:
+          CHROME: /usr/bin/google-chrome

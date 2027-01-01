@@ -16,11 +16,11 @@ for (const name of chosen) {
 const start = (name) => new Promise((done) => {
   spawn(process.execPath, [path.join(import.meta.dirname, `${name}.mjs`)], { stdio: 'inherit' }).on('exit', done);
 });
-const measured = chosen.filter((name) => name === 'list');
-const others = chosen.filter((name) => name !== 'list');
+const alone = chosen.filter((name) => name === 'list' || process.platform !== 'darwin');
+const together = chosen.filter((name) => !alone.includes(name));
 const codes = [];
-for (const name of measured) codes.push(await start(name));
-codes.push(...await Promise.all(others.map(start)));
+for (const name of alone) codes.push(await start(name));
+codes.push(...await Promise.all(together.map(start)));
 const failed = codes.filter((code) => code !== 0).length;
 console.log(failed ? `${failed} of ${codes.length} examples failed` : `all ${codes.length} examples passed`);
 process.exit(failed ? 1 : 0);

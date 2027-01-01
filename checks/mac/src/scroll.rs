@@ -1,5 +1,6 @@
 use std::{
     hint::black_box,
+    ops::ControlFlow,
     time::{Duration, Instant},
 };
 
@@ -49,7 +50,7 @@ pub fn run() {
             ui.scroll_by(250.0, 350.0, if down { 100.0 } else { -100.0 }, false);
         }
         if begin.elapsed() < LENGTH {
-            return;
+            return ControlFlow::Continue(());
         }
         let mut gaps: Vec<_> = drawn.windows(2).skip(WARM_UP).map(|w| milliseconds(w[1] - w[0])).collect();
         if gaps.is_empty() {

@@ -47,7 +47,7 @@ pub enum Moment<'a> {
 }
 
 #[cfg(feature = "watch")]
-type Watcher = Box<dyn FnMut(Moment, &mut Ui, &Window)>;
+type Watcher = Box<dyn FnMut(Moment, &mut Ui, &Window) -> std::ops::ControlFlow<()>>;
 
 const WHEEL_LINE: f32 = 40.0;
 
@@ -65,6 +65,8 @@ struct Runner {
     start: Instant,
     #[cfg(feature = "watch")]
     watcher: Option<Watcher>,
+    #[cfg(feature = "watch")]
+    closing: bool,
 }
 
 /// Opens a window and runs until it is closed.
@@ -72,9 +74,9 @@ pub fn run(ui: Ui, title: String, size: (f32, f32)) {
     start(Runner::new(ui, title, size));
 }
 
-/// Like [`run`], and lets `watcher` look at the app and act on it while it runs. For checks.
+/// Like [`run`], and lets `watcher` look at the app and act on it while it runs. It closes the window with a `Break`. For checks.
 #[cfg(feature = "watch")]
-pub fn run_watched(ui: Ui, title: String, size: (f32, f32), watcher: impl FnMut(Moment, &mut Ui, &Window) + 'static) {
+pub fn run_watched(ui: Ui, title: String, size: (f32, f32), watcher: impl FnMut(Moment, &mut Ui, &Window) -> std::ops::ControlFlow<()> + 'static) {
     start(Runner { watcher: Some(Box::new(watcher)), ..Runner::new(ui, title, size) });
 }
 
@@ -108,13 +110,15 @@ impl Runner {
             start: Instant::now(),
             #[cfg(feature = "watch")]
             watcher: None,
+            #[cfg(feature = "watch")]
+            closing: false,
         }
     }
 
     #[cfg(feature = "watch")]
     fn watch(&mut self, moment: Moment) {
         if let (Some(watcher), Some((window, ..))) = (&mut self.watcher, &self.window) {
-            watcher(moment, &mut self.ui, window);
+            self.closing |= watcher(moment, &mut self.ui, window).is_break();
         }
     }
 
@@ -130,8 +134,8 @@ impl Runner {
         let frame = self.ui.frame(self.start.elapsed().as_secs_f64());
         #[cfg(feature = "watch")]
         let quads = frame.quads.to_vec();
-        window.pre_present_notify();
-        if !gpu.draw(&frame) {
+        let drawn = gpu.draw(&frame);
+        if !drawn {
             window.request_redraw();
         }
         access.tell(&mut self.ui, window.scale_factor() as f32);
@@ -140,7 +144,9 @@ impl Runner {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
         #[cfg(feature = "watch")]
-        self.watch(Moment::Drawn(&quads));
+        if drawn {
+            self.watch(Moment::Drawn(&quads));
+        }
     }
 
     /// Runs `change`, and drops what the input method still holds if that ended a composition.
@@ -223,7 +229,7 @@ impl ApplicationHandler<Event> for Runner {
         let proxy = self.proxy.clone().expect("the proxy is set before the event loop runs");
         let access = Access::new(events, &window, proxy);
         window.set_visible(true);
-        self.window = Some((window.clone(), Gpu::new(window), access));
+        self.window = Some((window.clone(), Gpu::new(window, events.owned_display_handle()), access));
         self.ui.restore_atlas();
         self.resize();
     }
@@ -325,6 +331,10 @@ impl ApplicationHandler<Event> for Runner {
         #[cfg(feature = "watch")]
         if self.watcher.is_some() {
             events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8)));
+        }
+        #[cfg(feature = "watch")]
+        if self.closing {
+            events.exit();
         }
     }
 }

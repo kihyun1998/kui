@@ -549,6 +549,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "check_window"
+version = "0.0.0"
+dependencies = [
+ "kui",
+ "kui_core",
+ "kui_desktop",
+ "windows",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1165,7 +1175,9 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pollster",
  "wgpu",
+ "windows",
  "winit",
+ "zbus",
 ]
 
 [[package]]

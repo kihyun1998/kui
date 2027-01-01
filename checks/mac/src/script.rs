@@ -1,5 +1,5 @@
 use std::{
-    ops::{Deref, DerefMut},
+    ops::{ControlFlow, Deref, DerefMut},
     time::{Duration, Instant},
 };
 
@@ -61,7 +61,7 @@ pub fn play_in<T: 'static>(
     run_watched(ui, "kui check".into(), window.into(), move |moment, ui, window| {
         watch(moment, ui, &mut seen.kept);
         if !matches!(moment, Moment::Waiting) || Instant::now() < next {
-            return;
+            return ControlFlow::Continue(());
         }
         let Some((_, step)) = waiting.take() else {
             println!("{}", if seen.failed == 0 { "all passed".to_string() } else { format!("{} failed", seen.failed) });
@@ -70,5 +70,6 @@ pub fn play_in<T: 'static>(
         step(&Hand::new(ui, window), &mut seen);
         waiting = steps.next();
         next = Instant::now() + waiting.as_ref().map_or(SETTLE, |(wait, _)| *wait);
+        ControlFlow::Continue(())
     });
 }

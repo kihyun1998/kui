@@ -63,5 +63,5 @@ pub fn voiceover(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(voiceover).title("kui VoiceOver").size(830.0, 620.0).font(*include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(voiceover).title("kui VoiceOver").size(830.0, 620.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

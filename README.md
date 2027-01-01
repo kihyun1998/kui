@@ -1,6 +1,6 @@
 # kui
 
-One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text in three weights, buttons, one-line text fields, checkboxes, switches, tabs, cards, dialogs, dropdown menus, tooltips, toasts, themes, scrolling, long lists, layers, rows and columns that share out their space, and spring animation work on macOS and in the browser.
+One Rust UI for the desktop and the web, drawn by its own renderer. It is at an early stage: text in three weights, buttons, one-line text fields, checkboxes, switches, tabs, cards, dialogs, dropdown menus, tooltips, toasts, themes, scrolling, long lists, layers, rows and columns that share out their space, and spring animation work on macOS and in the browser. On Windows and Linux a window opens and draws, and [no person has used it there yet](docs/roadmap.md#windows-and-linux).
 
 ```rust
 use kui::prelude::*;
@@ -29,7 +29,7 @@ cargo web counter        # http://localhost:8933, and the same for the others
 
 The web build needs `rustup target add wasm32-unknown-unknown`.
 
-[docs/agents/checks.md](docs/agents/checks.md) tells how to check a change in a browser and a Mac window.
+[docs/agents/checks.md](docs/agents/checks.md) tells how to check a change in a browser and a window, and what Linux needs to build kui.
 
 See the [roadmap](docs/roadmap.md) and the [decisions](docs/adr).
 

@@ -63,7 +63,7 @@ Measured on an Apple M2 on 2027-01-01, in optimized builds: making the descripti
 ## Known holes / open
 
 - What AccessKit does not pass on is listed in the [roadmap](../roadmap.md).
-- Windows and Linux use the same connection and were never run. AccessKit can turn itself off and on again there. `Access::forget` then makes the next description a whole one, which AccessKit needs or it panics. A frame drawn after it is on again and before winit hands over that it was off still sends the short one.
+- Windows and Linux use the same connection. It is made whenever a window opens in the [check on GitHub](desktop-platforms.md), and no screen reader has read it there. AccessKit can turn itself off and on again there. `Access::forget` then makes the next description a whole one, which AccessKit needs or it panics. A frame drawn after it is on again and before winit hands over that it was off still sends the short one.
 - Where words start in an input is not told. The macOS adapter does not read it; the others do.
 - With a menu open, moving only the focus to something outside leaves the menu open, and Tab does not close it afterwards. Whether that should close it is not decided.
 - In the browser, a click that comes without a pointer, as assistive technology can send it, still runs what is outside an open menu and leaves the menu open. Seen with a scripted click in headless Chrome on 2027-01-01. Enter on a button arrives there as the same kind of click, so `kui_activate` cannot tell the two apart.

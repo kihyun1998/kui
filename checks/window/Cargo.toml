@@ -1,0 +1,15 @@
+[package]
+name = "check_window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kui.workspace = true
+kui_core.workspace = true
+kui_desktop = { workspace = true, features = ["watch"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }

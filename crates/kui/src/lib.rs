@@ -16,6 +16,8 @@
 //! }
 //! ```
 
+use std::borrow::Cow;
+
 pub use kui_core::{
     Align, Button, Children, Color, Component, Cx, Dialog, Element, Flex, Input, Layer, List, Menu, MenuItem, Motion, Paint, Radius, Scroll, State, Tabs, Text, Theme, Toast,
     Toasts, Toggle, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu, row, scroll, switch, tabs, text, themed, toast,
@@ -52,9 +54,9 @@ impl App {
         self
     }
 
-    /// Adds a TrueType or OpenType font. Each character uses the first added font that has it. Text needs at least one.
-    pub fn font(mut self, data: impl Into<Vec<u8>>) -> Self {
-        self.fonts.push(data.into());
+    /// Adds a TrueType or OpenType font, from `include_bytes!` or a `Vec`. Each character uses the first added font that has it. Text needs at least one.
+    pub fn font(mut self, data: impl Into<Cow<'static, [u8]>>) -> Self {
+        self.fonts.push(data.into().into_owned());
         self
     }
 

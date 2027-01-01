@@ -1,9 +1,10 @@
 use std::{mem::size_of, sync::Arc};
 
 use kui_core::{ATLAS_SIZE, Backend, Frame, Quad, Ui};
-use winit::window::Window;
+use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 pub struct Gpu {
+    window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     painter: Painter,
@@ -50,19 +51,15 @@ fn open_device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> (w
     (adapter, device, queue)
 }
 
-fn instance() -> wgpu::Instance {
-    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
-}
-
 impl Gpu {
-    pub fn new(window: Arc<Window>) -> Self {
-        let instance = instance();
-        let surface = instance.create_surface(window).expect("the window can show GPU output");
+    pub fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)));
+        let surface = instance.create_surface(window.clone()).expect("the window can show GPU output");
         let (adapter, device, queue) = open_device(&instance, Some(&surface));
         let mut config = surface.get_default_config(&adapter, 1, 1).expect("the adapter was chosen for this surface");
         config.format = config.format.remove_srgb_suffix();
         config.present_mode = wgpu::PresentMode::AutoVsync;
-        Self { surface, painter: Painter::new(device, queue, config.format), config }
+        Self { window, surface, painter: Painter::new(device, queue, config.format), config }
     }
 }
 
@@ -185,8 +182,9 @@ impl Backend for Gpu {
 
     fn draw(&mut self, frame: &Frame) -> bool {
         self.painter.upload(frame);
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => texture,
+        let (texture, fits) = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => (texture, true),
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => (texture, false),
             wgpu::CurrentSurfaceTexture::Occluded => return true,
             _ => {
                 self.surface.configure(&self.painter.device, &self.config);
@@ -195,14 +193,18 @@ impl Backend for Gpu {
         };
         let commands = self.painter.paint(frame, &texture.texture).finish();
         self.painter.queue.submit([commands]);
+        self.window.pre_present_notify();
         self.painter.queue.present(texture);
+        if !fits {
+            self.surface.configure(&self.painter.device, &self.config);
+        }
         true
     }
 }
 
 /// Draws one frame without a window and returns its RGBA bytes, row by row.
 pub fn render_to_pixels(ui: &mut Ui, width: u32, height: u32, scale: f32) -> Vec<u8> {
-    let (_, device, queue) = open_device(&instance(), None);
+    let (_, device, queue) = open_device(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None);
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let target = device.create_texture(&wgpu::TextureDescriptor {
