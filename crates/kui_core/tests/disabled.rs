@@ -61,6 +61,11 @@ fn picture(ui: &mut Ui, now: f64) -> Vec<([f32; 4], [f32; 4])> {
     ui.frame(now).quads.iter().map(|q| (q.rect, q.color)).collect()
 }
 
+fn at_rest(ui: &mut Ui, now: &mut f64) -> Vec<([f32; 4], [f32; 4])> {
+    film_of(ui, now, |ui, now| _ = ui.frame(now));
+    picture(ui, *now)
+}
+
 fn hover(ui: &mut Ui, label: &str) {
     let r = find(ui, label).rect;
     ui.pointer_moved(r.x + 10.0, r.y + r.h / 2.0);
@@ -355,6 +360,31 @@ fn a_drag_ends_when_its_control_becomes_disabled() {
     assert!(!ui.is_dragging());
     ui.pointer_released(x, y);
     assert!(heard.borrow().is_empty() && find(&ui, "switch").on == Some(false));
+    assert_eq!(at_rest(&mut ui, &mut now), at_rest(&mut between("switch", true).0, &mut 0.0), "the knob goes back");
+}
+
+#[test]
+fn a_drag_of_the_tabs_ends_when_the_app_chooses_one_that_is_disabled() {
+    for (chosen, goes_on) in [(1, false), (2, true)] {
+        let heard = Heard::default();
+        let h = heard.clone();
+        let (mut ui, state, _) = with_state(0, move |chosen| {
+            let h = h.clone();
+            let names = [tab("a"), tab("b").disabled(true), tab("c")];
+            tabs("list", names, chosen, |i| text(format!("in {i}"))).on_change(move |i| h.borrow_mut().push(i)).into_element()
+        });
+        let (start, end, mut now) = (find(&ui, "a").rect, find(&ui, "c").rect, 0.0);
+        let (x, y) = drag(&mut ui, &mut now, (start.x + start.w / 2.0, start.y + 10.0), &[10.0, end.x - start.x - 10.0]);
+        assert!(ui.is_dragging());
+        state.set(chosen);
+        ui.frame(now);
+        assert_eq!(ui.is_dragging(), goes_on, "{chosen} is chosen");
+        assert_eq!(ui.pointer_released(x, y), None, "it was no click");
+        ui.frame(now);
+        assert!(heard.borrow().is_empty() && is_shown(&ui, &format!("in {chosen}")), "{chosen} is chosen: {:?}", heard.borrow());
+        let on_it = find(&ui, ["a", "b", "c"][chosen]).rect;
+        assert!(at_rest(&mut ui, &mut now).iter().any(|(rect, _)| (rect[0] - on_it.x).abs() < 0.01 && (rect[2] - on_it.w).abs() < 0.01), "the marker goes to {chosen}");
+    }
 }
 
 #[test]

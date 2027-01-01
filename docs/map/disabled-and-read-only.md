@@ -25,7 +25,8 @@ Chosen while building it, on 2027-01-01:
 - `Ui::set_focus` still gives the keyboard to something disabled. A browser does so when its window comes back, and a dialog when it closes. What keeps a person away from it is that Tab does not stop there and a press there does nothing.
 - A press with the mouse on something disabled leaves the keyboard where it is, unlike one on empty space.
 - The keyboard can be on a disabled tab while another is chosen (`Ui::reached_tab`). The ring is drawn there, over the marker. Once that tab is chosen or goes away, the keyboard is with the chosen tab again.
-- A chosen tab that is disabled is still a stop for Tab, since the arrows start from it. Its marker cannot be dragged.
+- A chosen tab that is disabled is still a stop for Tab, since the arrows start from it. Its marker cannot be dragged, and a drag under way ends as soon as the chosen tab is disabled, also where the app chooses one that was disabled before. It goes on while another tab is disabled.
+- Where the first answer of a dialog is disabled, the next one that can be used has the keyboard when it opens, as in HTML.
 - A menu still opens on its chosen item or its first one, also where that is disabled.
 - A menu item that is disabled has no highlight. A thin line shows the keyboard on it, and nothing shows the pointer.
 - An input that is made disabled or read-only keeps the syllable that was being composed, as if the person had gone on, and its open menu closes.
@@ -78,7 +79,7 @@ Read in the sources of AccessKit on 2027-01-01:
 
 ## Known holes / open
 
-- Where the first answer of a dialog is disabled, the next one has the keyboard when it opens, and with none to use nothing in it has. Whether the dialog itself should have it is not decided.
+- Where no answer of a dialog can be used, nothing in it has the keyboard when it opens. What should have it is open in [issue #17](https://github.com/kihyun1998/kui/issues/17).
 - The button of a `menu` cannot be disabled, and a single tab or menu item has no tooltip of its own. See the [roadmap](../roadmap.md).
 - A disabled input in a browser is also marked as read-only there, since `readonly` is what keeps text out.
 - Only macOS was read through its own interface. The marks on Windows and Linux are from the sources above.

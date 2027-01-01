@@ -867,7 +867,8 @@ impl Ui {
             (Content::TabList { view, names_went, .. }, Kind::TabList(new)) => {
                 *names_went |= new.names.len() < view.names.len();
                 self.focus_moved |= self.focused == Some(id) && new.chosen != view.chosen;
-                if new.names.len() != view.names.len() && self.grip.take_if(|(held, _)| *held == id).is_some() {
+                let ends_drag = new.names.len() != view.names.len() || new.names.get(new.chosen).is_some_and(|tab| tab.disabled);
+                if ends_drag && self.grip.take_if(|(held, _)| *held == id).is_some() {
                     node.animation.marker.let_go();
                 }
                 let tabs = new.children();
@@ -914,14 +915,8 @@ impl Ui {
 
     fn stop_using(&mut self, id: NodeId) {
         self.pressed.take_if(|pressed| *pressed == id);
-        let held = match self.tab_list(id) {
-            Some(list) => matches!(&self.nodes[&list].content, Content::TabList { view, .. } if view.names.get(view.chosen).is_some_and(|tab| tab.disabled)).then_some(list),
-            None => Some(id),
-        };
-        if let Some((held, _)) = self.grip.take_if(|(grip, _)| Some(*grip) == held) {
-            let Animation { on, marker, .. } = &mut self.nodes.get_mut(&held).expect("mounted").animation;
-            on.let_go();
-            marker.let_go();
+        if self.grip.take_if(|(held, _)| *held == id).is_some() {
+            self.nodes.get_mut(&id).expect("mounted").animation.on.let_go();
         }
         if self.is_input(id) {
             self.close_edit_menu(id);
