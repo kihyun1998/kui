@@ -1,4 +1,4 @@
-import { check, sleep } from './browser.mjs';
+import { ENTER, TAB, check, sleep } from './browser.mjs';
 
 await check('form', { width: 520, height: 480 }, async (page) => {
   const { run, ok, button, shows } = page;
@@ -26,20 +26,18 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   await page.compose('글');
   await page.insert('글');
   ok('two syllables', [await value(), await shows('한글님, 안녕하세요')], ['한글', true]);
-  await page.key('Enter', 13, '\r');
+  await page.key(...ENTER);
   ok('Enter submits', await shows('보낸 이름: 한글'));
   await page.key('ArrowLeft', 37);
   await page.compose('ㅅ');
   await page.compose('새');
   await page.insert('새');
   ok('composing in the middle', await value(), '한새글');
-  await page.key('Enter', 13, '\r', true);
+  await page.key(...ENTER, { autoRepeat: true });
   ok('Enter that repeats does not submit again', await shows('보낸 이름: 한글'));
 
-  await page.mouse('mousePressed', name.x + 15, name.cy);
-  await page.mouse('mouseMoved', name.x + 200, name.cy);
-  await page.mouse('mouseReleased', name.x + 200, name.cy);
-  await sleep(150);
+  const release = await page.drag(name, 15, 200);
+  await release();
   ok('a drag selects', await run('getSelection().toString()'), '한새글');
   await page.shot('selected');
   await page.key('Backspace', 8);
@@ -51,12 +49,11 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   await page.click(name.x + 20, name.cy, 3);
   ok('a triple click selects everything', await run('getSelection().toString()'), 'abc de');
   await run(`addEventListener('contextmenu', (event) => { window.menu_ = event.target.matches('input') && !event.defaultPrevented; event.preventDefault(); })`);
-  for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, name.x + 20, name.cy, { button: 'right', buttons: 2 });
-  await sleep(150);
+  await page.rightClick(name.x + 20, name.cy);
   ok("a right click leaves the input to the browser's menu", [await run('window.menu_'), await page.named('menu')], [true, []]);
   await page.key('Backspace', 8);
 
-  await page.key('Tab', 9);
+  await page.key(...TAB);
   await page.insert('아주 긴 메모를 적어서 입력창이 옆으로 움직이는지 확인합니다 그리고 끝');
   await sleep(100);
   ok('long text scrolls', await run(`${input(1)}.scrollLeft > 20`));

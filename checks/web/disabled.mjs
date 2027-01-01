@@ -1,36 +1,22 @@
-import { check, sleep } from './browser.mjs';
+import { ENTER, ESCAPE, SPACE, TAB, check, sleep } from './browser.mjs';
 
 await check('disabled', { width: 864, height: 520, seconds: 80 }, async (page) => {
-  const { run, ok, shows, named, button } = page;
-  const control = (role, name) => `[...document.querySelectorAll('main [role=${role}]')].find((e) => e.textContent === '${name}')`;
+  const { run, ok, named, button, control, focus, settle, chosenTabs } = page;
   const input = (name) => `[...document.querySelectorAll('main input')].find((e) => e.ariaLabel === '${name}')`;
   const line = (name) => `[...document.querySelectorAll('[role^=menuitem]')].find((e) => e.textContent.startsWith('${name}'))`;
   const focused = () => run(`document.activeElement === document.body ? 'nothing' : document.activeElement.textContent || document.activeElement.ariaLabel`);
-  const focus = (element) => run(`(${element}).focus()`).then(() => sleep(150));
   const heard = async () => Number(await run(`[...document.querySelectorAll('main span')].find((e) => e.textContent.startsWith('들은 횟수')).textContent.split(': ')[1]`));
   const value = (name) => run(`(${input(name)}).value`);
   const cursor = (element) => run(`getComputedStyle(${element}).cursor`);
   const lock = () => run(`(${control('switch', '잠그기')}).click()`).then(() => sleep(400));
-  const settle = () => sleep(700);
-  const TAB = ['Tab', 9];
-  const ENTER = ['Enter', 13, '\r'];
-  const SPACE = [' ', 32, ' '];
-  const back = async () => {
-    const event = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 };
-    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, ...event });
-    await sleep(150);
-  };
-  const press = async (name) => {
-    const { cx, cy } = await page.box(input(name));
-    await page.click(cx, cy);
-  };
+  const back = () => page.key('Tab', 9, undefined, { modifiers: 8 });
+  const press = (name) => page.press(input(name));
 
   await run(`for (const kind of ['copy', 'contextmenu']) addEventListener(kind, (event) => { window[kind + '_'] = !event.defaultPrevented; event.preventDefault(); })`);
   const copies = () => run(`(() => { document.execCommand('copy'); return window.copy_ })()`);
   const offersMenu = async (name) => {
     const { cx, cy } = await page.box(input(name));
-    for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, cx, cy, { button: 'right', buttons: 2 });
-    await sleep(150);
+    await page.rightClick(cx, cy);
     return run('window.contextmenu_');
   };
   await page.shot('light');
@@ -56,10 +42,8 @@ await check('disabled', { width: 864, height: 520, seconds: 80 }, async (page) =
   ok('no press is heard, also from assistive technology', [await heard(), await focused()], [0, 'nothing']);
   ok('the cursor stays the usual one', [...new Set([...pointed, await cursor(input('이름'))])], ['default']);
   const shared = await page.box(control('switch', '보관'));
-  await page.hover(shared.x + shared.w - 30, shared.cy);
-  await page.mouse('mousePressed', shared.x + shared.w - 30, shared.cy);
-  for (let i = 1; i <= 5; i++) await page.mouse('mouseMoved', shared.x + shared.w - 30 + 5 * i, shared.cy);
-  await page.mouse('mouseReleased', shared.x + shared.w - 5, shared.cy);
+  let release = await page.drag(shared, shared.w - 30, shared.w - 5);
+  await release();
   ok('nor a drag', [await heard(), await run(`(${control('switch', '보관')}).ariaChecked`)], [0, 'false']);
   const send = await page.box(button('보내기'));
   await page.hover(send.cx, send.cy);
@@ -141,10 +125,8 @@ await check('disabled', { width: 864, height: 520, seconds: 80 }, async (page) =
   ok('nothing can be written there', await write('주소'), [ADDRESS, typed, '주소']);
   ok('and nothing is taken back in the other one', await value('이름'), '한글 입력ab하');
   const address = await page.box(input('주소'));
-  await page.mouse('mousePressed', address.x + 1, address.cy);
-  await page.mouse('mouseMoved', address.x + 48, address.cy);
-  await page.mouse('mouseReleased', address.x + 48, address.cy);
-  await sleep(150);
+  release = await page.drag(address, 1, 48);
+  await release();
   ok('the mouse selects in it', await selected(), 'https://');
   ok('and it can be copied, also from the menu of the browser', [await copies(), await offersMenu('주소')], [true, true]);
   await settle();
@@ -152,28 +134,21 @@ await check('disabled', { width: 864, height: 520, seconds: 80 }, async (page) =
   ok('its text is where the canvas draws it', [await cursor(input('주소')), await run(`getComputedStyle(${input('주소')}).paddingLeft`)], ['text', '0px']);
 
   await focus(control('tab', '개요'));
-  const chosen = async () => (await named('tab', 'selected')).filter(([, is]) => is === 'true').map(([name]) => name);
   await page.key('ArrowRight', 39);
-  ok('an arrow reaches a disabled tab and does not choose it', [await focused(), await chosen(), await heard()], ['활동', ['개요'], typed]);
+  ok('an arrow reaches a disabled tab and does not choose it', [await focused(), await chosenTabs(), await heard()], ['활동', ['개요'], typed]);
   await settle();
   await page.shot('reached-tab');
   await page.key(...ENTER);
   await page.key(...SPACE);
-  ok('nor does a key', [await focused(), await chosen(), await heard()], ['활동', ['개요'], typed]);
+  ok('nor does a key', [await focused(), await chosenTabs(), await heard()], ['활동', ['개요'], typed]);
   await page.key('ArrowRight', 39);
-  ok('the next one is chosen', [await focused(), await chosen(), await heard()], ['설정', ['설정'], typed + 1]);
+  ok('the next one is chosen', [await focused(), await chosenTabs(), await heard()], ['설정', ['설정'], typed + 1]);
   await settle();
   const [far, near] = [await page.box(control('tab', '설정')), await page.box(control('tab', '활동'))];
-  await page.hover(far.cx, far.cy);
-  await page.mouse('mousePressed', far.cx, far.cy);
-  for (let i = 1; i <= 5; i++) {
-    await page.mouse('mouseMoved', far.cx + ((near.cx - 4 - far.cx) * i) / 5, far.cy);
-    await sleep(60);
-  }
-  await sleep(150);
-  await page.mouse('mouseReleased', near.cx - 4, far.cy);
+  release = await page.drag(far, far.w / 2, near.cx - 4 - far.x);
+  await release();
   await settle();
-  ok('a marker let go over a disabled tab goes on to one that is not', await chosen(), ['개요']);
+  ok('a marker let go over a disabled tab goes on to one that is not', await chosenTabs(), ['개요']);
 
   const more = button('더 보기');
   const before = await heard();
@@ -200,7 +175,7 @@ await check('disabled', { width: 864, height: 520, seconds: 80 }, async (page) =
   await page.hover(2, 2);
   await settle();
   await page.shot('dark-menu');
-  await page.key('Escape', 27);
+  await page.key(...ESCAPE);
   await lock();
   await settle();
   await page.shot('dark-usable');

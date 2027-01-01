@@ -7,6 +7,10 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../..');
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const types = { html: 'text/html; charset=utf-8', js: 'text/javascript', wasm: 'application/wasm' };
+export const TAB = ['Tab', 9];
+export const ENTER = ['Enter', 13, '\r'];
+export const SPACE = [' ', 32, ' '];
+export const ESCAPE = ['Escape', 27];
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 function serve(folder) {
@@ -104,8 +108,19 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         }
         await settled();
       },
-      async key(key, keyCode, text, autoRepeat = false) {
-        const event = { key, code: key, windowsVirtualKeyCode: keyCode };
+      async rightClick(x, y) {
+        for (const type of ['mousePressed', 'mouseReleased']) await mouse(type, x, y, { button: 'right', buttons: 2 });
+        await settled();
+      },
+      async drag({ x, cy }, from, to) {
+        await page.hover(x + from, cy);
+        await mouse('mousePressed', x + from, cy);
+        for (let i = 1; i <= 5; i++) await mouse('mouseMoved', x + from + ((to - from) * i) / 5, cy);
+        await sleep(150);
+        return () => mouse('mouseReleased', x + to, cy).then(() => sleep(150));
+      },
+      async key(key, keyCode, text, { autoRepeat = false, modifiers = 0 } = {}) {
+        const event = { key, code: key, windowsVirtualKeyCode: keyCode, modifiers };
         await send('Input.dispatchKeyEvent', { type: 'keyDown', text, autoRepeat, ...event });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
         await settled();
@@ -137,7 +152,10 @@ export async function check(example, { width, height, seconds = 50 }, body) {
       },
       box: (element) => run(`(() => { const r = (${element}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 } })()`),
       button: (label, n = 0) => `[...document.querySelectorAll('main button')].filter((b) => b.textContent === '${label}')[${n}]`,
+      control: (role, name) => `[...document.querySelectorAll('main [role=${role}]')].find((e) => e.textContent === '${name}')`,
       shows: (text) => run(`[...document.querySelectorAll('main span')].some((e) => e.textContent === '${text}')`),
+      focus: (element) => run(`(${element}).focus()`).then(() => sleep(150)),
+      settle: () => sleep(700),
       async press(element) {
         const { cx, cy } = await page.box(element);
         await page.click(cx, cy);
@@ -148,6 +166,7 @@ export async function check(example, { width, height, seconds = 50 }, body) {
         const found = nodes.filter((n) => !n.ignored && n.role?.value === role);
         return found.map((n) => (state ? [n.name.value, String(n.properties.find((p) => p.name === state)?.value.value)] : n.name.value));
       },
+      chosenTabs: async () => (await page.named('tab', 'selected')).filter(([, selected]) => selected === 'true').map(([name]) => name),
       async framesDuring(ms) {
         await run(`(() => { window.realFrame ??= requestAnimationFrame; window.frames_ = 0; window.requestAnimationFrame = (f) => { window.frames_++; return realFrame(f) } })()`);
         await sleep(ms);

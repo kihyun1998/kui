@@ -1,16 +1,8 @@
-import { check, sleep } from './browser.mjs';
+import { ENTER, SPACE, TAB, check, sleep } from './browser.mjs';
 
 await check('controls', { width: 560, height: 700 }, async (page) => {
-  const { run, ok, shows, named } = page;
-  const control = (role, name) => `[...document.querySelectorAll('main [role=${role}]')].find((e) => e.textContent === '${name}')`;
+  const { run, ok, shows, named, control, drag, chosenTabs } = page;
   const focused = () => run('document.activeElement.textContent');
-  const drag = async ({ x, cy }, from, to) => {
-    await page.hover(x + from, cy);
-    await page.mouse('mousePressed', x + from, cy);
-    for (let i = 1; i <= 5; i++) await page.mouse('mouseMoved', x + from + ((to - from) * i) / 5, cy);
-    await sleep(150);
-    return () => page.mouse('mouseReleased', x + to, cy).then(() => sleep(150));
-  };
   await page.shot('light');
 
   ok('checkboxes', await named('checkbox', 'checked'), [['알림에 동의합니다', 'false'], ['소식도 받습니다', 'true']]);
@@ -37,15 +29,15 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
   ok('a click on the box ticks it and the app hears it', [await checked(agreed), await shows('0번 보냈습니다')], ['true', true]);
   await page.click(x + 60, cy);
   ok('a click on its label takes the tick away', await checked(agreed), 'false');
-  await page.key(' ', 32, ' ');
+  await page.key(...SPACE);
   ok('Space ticks it', await checked(agreed), 'true');
-  await page.key('Enter', 13, '\r');
+  await page.key(...ENTER);
   ok('Enter does not', await checked(agreed), 'true');
 
   const [news, sound] = [control('checkbox', '소식도 받습니다'), control('switch', '소리')];
   await run(`(${news}).focus()`);
   await sleep(1500);
-  await page.key(' ', 32, ' ');
+  await page.key(...SPACE);
   ok('Space changes a checkbox that keeps its own value', await checked(news), 'false');
   await run(`(${sound}).focus()`);
   await sleep(1500);
@@ -87,36 +79,35 @@ await check('controls', { width: 560, height: 700 }, async (page) => {
 
   const tab = (name) => control('tab', name);
   const panel = `document.querySelector('[role=tabpanel]')`;
-  const chosen = async () => (await named('tab', 'selected')).filter(([, selected]) => selected === 'true').map(([name]) => name);
   await page.press(tab('지도'));
   await sleep(400);
   await page.shot('second-tab');
-  ok('a click chooses a tab', [await chosen(), await named('tabpanel'), await shows('둥근 지구에서 봅니다.')], [['지도'], ['지도'], false]);
+  ok('a click chooses a tab', [await chosenTabs(), await named('tabpanel'), await shows('둥근 지구에서 봅니다.')], [['지도'], ['지도'], false]);
   ok('what is in it can be used', (await named('checkbox', 'checked')).at(-1), ['국경 표시', 'true']);
-  await page.key('Tab', 9);
+  await page.key(...TAB);
   ok('Tab goes to it and not to its panel', [await focused(), await run(`${panel}.hasAttribute('tabindex')`)], ['국경 표시', false]);
   await run(`(${tab('지도')}).focus()`);
   for (const [key, code, name] of [['ArrowRight', 39, '하루'], ['ArrowRight', 39, '지구본'], ['ArrowLeft', 37, '하루'], ['Home', 36, '지구본'], ['End', 35, '하루']]) {
     await page.key(key, code);
-    ok(`${key} chooses ${name} and takes the keyboard along`, [await chosen(), await focused()], [[name], name]);
+    ok(`${key} chooses ${name} and takes the keyboard along`, [await chosenTabs(), await focused()], [[name], name]);
   }
   await page.shot('focused-tab');
   ok('Tab can only reach the chosen tab', await run(`[...document.querySelectorAll('[role=tab]')].map((e) => e.tabIndex)`), [-1, -1, 0]);
-  await page.key('Tab', 9);
+  await page.key(...TAB);
   ok('Tab goes on to a panel with only text', await run(`document.activeElement === ${panel}`));
   await page.shot('focused-panel');
-  await page.key('Tab', 9);
+  await page.key(...TAB);
   ok('and from there to what comes next', await run('document.activeElement.ariaLabel'), '이름');
   await run(`(${control('switch', '소리')}).focus()`);
-  await page.key('Tab', 9);
+  await page.key(...TAB);
   ok('and comes to the chosen one only', await focused(), '하루');
 
   const [first, last] = [await page.box(tab('지구본')), await page.box(tab('하루'))];
   release = await drag(last, last.w / 2, first.cx - last.x);
-  ok('while the marker is dragged nothing is chosen', await chosen(), ['하루']);
+  ok('while the marker is dragged nothing is chosen', await chosenTabs(), ['하루']);
   await page.shot('dragged-tab');
   await release();
-  ok('it chooses the tab it is let go on', [await chosen(), await shows('고른 보기: 지구본')], [['지구본'], true]);
+  ok('it chooses the tab it is let go on', [await chosenTabs(), await shows('고른 보기: 지구본')], [['지구본'], true]);
 
   await page.press(page.button('보내기'));
   ok('a click after a drag works', await shows('2번 보냈습니다'));

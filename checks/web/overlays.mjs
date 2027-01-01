@@ -1,9 +1,8 @@
-import { check, sleep } from './browser.mjs';
+import { ENTER, ESCAPE, TAB, check, sleep } from './browser.mjs';
 
 await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) => {
-  const { run, ok, shows, named, button } = page;
+  const { run, ok, shows, named, button, focus, settle } = page;
   const focused = () => run('document.activeElement.textContent || document.activeElement.ariaLabel');
-  const focus = (element) => run(`(${element}).focus()`).then(() => sleep(150));
   const line = (name) => `[...document.querySelectorAll('[role^=menuitem]')].find((e) => e.textContent === '${name}')`;
   const notices = () => run(`[...document.querySelectorAll('[role=status] > div > span')].map((e) => e.textContent)`);
   const node = async (role, name) => {
@@ -11,10 +10,6 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
     return nodes.find((n) => !n.ignored && n.role?.value === role && n.name?.value === name);
   };
   const state = (found, name) => found.properties.find((p) => p.name === name)?.value.value;
-  const settle = () => sleep(700);
-  const TAB = ['Tab', 9];
-  const ENTER = ['Enter', 13, '\r'];
-  const ESCAPE = ['Escape', 27];
 
   await page.shot('light');
   const opener = button('이슈 지우기');
