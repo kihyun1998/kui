@@ -51,5 +51,5 @@ pub fn controls(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(controls).title("kui 컨트롤").size(560.0, 720.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(controls).title("kui 컨트롤").size(560.0, 720.0).edit_words(EditWords::korean()).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

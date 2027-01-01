@@ -68,7 +68,7 @@ impl Ui {
     pub fn set_text(&mut self, id: NodeId, text: String) {
         self.change(id, |e| {
             e.apply(Edit::SelectAll);
-            e.apply(Edit::Insert(text));
+            e.apply(Edit::Paste(text));
         });
     }
 
@@ -76,8 +76,7 @@ impl Ui {
     pub fn select_text(&mut self, id: NodeId, selection: Range<usize>) {
         self.change(id, |e| {
             e.finish_composing();
-            e.move_to(selection.start, false);
-            e.move_to(selection.end, true);
+            e.select(selection);
         });
     }
 

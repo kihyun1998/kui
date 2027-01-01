@@ -209,7 +209,7 @@ function describe(items) {
     let element = elements.get(id);
     if (!element) elements.set(id, element = create(id, kind));
     if (kind === 'input') {
-      element.placeholder = placeholder;
+      if (element.placeholder !== placeholder) element.placeholder = placeholder;
       if (element.value !== value && composing?.input !== element) element.value = value;
     }
     if (kind === 'menuitem') element.setAttribute('role', on < 0 ? 'menuitem' : 'menuitemradio');
@@ -234,7 +234,9 @@ function describe(items) {
       if (label) element.ariaLabel = label;
     } else {
       const words = kind === 'status' ? element.firstChild : element;
-      if (words.textContent !== label) words.textContent = label;
+      // Chrome begins a new step of undo when a node goes away anywhere on the page, and setting `textContent` takes one away.
+      const line = words.firstChild ?? words.appendChild(new Text());
+      if (line.data !== label) line.data = label;
     }
     if (kind === 'scroll') element.firstChild.style.height = `${content}px`;
     element.inert = inert === 1;

@@ -9,6 +9,13 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   const name = await page.box(input(0));
   await page.click(name.x + 30, name.cy);
   ok('a click focuses the input', await run(`document.activeElement === ${input(0)}`));
+  await page.type('abc');
+  ok('three letters', [await value(), await shows('abc님, 안녕하세요')], ['abc', true]);
+  await page.edit('undo');
+  ok('one undo takes back what was typed in one go', [await value(), await shows('이름을 적으면 여기에 바로 나옵니다')], ['', true]);
+  await page.edit('redo');
+  ok('redo brings it again', [await value(), await shows('abc님, 안녕하세요')], ['abc', true]);
+  await page.edit('undo');
   for (const step of ['ㅎ', '하', '한']) {
     await page.compose(step);
     ok(`the app sees ${step} while it is composed`, await shows(`${step}님, 안녕하세요`));
@@ -37,6 +44,17 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   await page.shot('selected');
   await page.key('Backspace', 8);
   ok('Backspace deletes the selection', [await value(), await shows('이름을 적으면 여기에 바로 나옵니다')], ['', true]);
+
+  await page.type('abc de');
+  await page.click(name.x + 20, name.cy, 2);
+  ok('a double click selects a word', (await run('getSelection().toString()')).trim(), 'abc');
+  await page.click(name.x + 20, name.cy, 3);
+  ok('a triple click selects everything', await run('getSelection().toString()'), 'abc de');
+  await run(`addEventListener('contextmenu', (event) => { window.menu_ = event.target.matches('input') && !event.defaultPrevented; event.preventDefault(); })`);
+  for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, name.x + 20, name.cy, { button: 'right', buttons: 2 });
+  await sleep(150);
+  ok("a right click leaves the input to the browser's menu", [await run('window.menu_'), await page.named('menu')], [true, []]);
+  await page.key('Backspace', 8);
 
   await page.key('Tab', 9);
   await page.insert('아주 긴 메모를 적어서 입력창이 옆으로 움직이는지 확인합니다 그리고 끝');

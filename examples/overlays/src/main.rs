@@ -78,5 +78,5 @@ pub fn overlays(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(overlays).title("kui 오버레이").size(560.0, 780.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(overlays).title("kui 오버레이").size(560.0, 780.0).edit_words(EditWords::korean()).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

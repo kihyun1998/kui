@@ -34,6 +34,10 @@ impl Run {
         let ends = self.glyphs.iter().skip(1).map(|g| (g.byte, g.x)).chain([(len, self.width)]);
         self.glyphs.iter().zip(ends).find(|(g, (_, end))| x < (g.x + end) / 2.0).map_or(len, |(g, _)| g.byte)
     }
+
+    pub fn byte_under(&self, x: f32) -> usize {
+        self.glyphs.iter().rev().find(|g| g.x <= x).or(self.glyphs.first()).map_or(0, |g| g.byte)
+    }
 }
 
 /// Where a glyph sits in the atlas, and its offset from the pen in physical pixels.

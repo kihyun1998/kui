@@ -336,11 +336,11 @@ fn a_click_and_a_drag_select_the_text_between() {
     let mut ui = screen(column(input("i", "abcdef").width(200.0)));
     let r = ui.semantics()[0].rect;
     let y = r.y + r.h / 2.0;
-    assert!(ui.place_caret(r.x + 1.0, y, false));
+    assert!(ui.place_caret(r.x + 1.0, y, false, 0.0));
     assert_eq!(ui.selected_text(), None);
     ui.select_to(r.x + 500.0);
     assert_eq!(ui.selected_text(), Some("abcdef"));
-    assert!(!ui.place_caret(r.x, r.y + r.h + 50.0, false));
+    assert!(!ui.place_caret(r.x, r.y + r.h + 50.0, false, 0.0));
 }
 
 #[test]
@@ -772,7 +772,7 @@ fn a_click_does_not_move_the_text_of_a_stretched_input() {
     ui.edit(Edit::Left { to: Boundary::Line, select: false });
     ui.frame(0.0);
     let r = find(&ui, "i").rect;
-    assert!(ui.place_caret(r.x + 340.0, r.y + 10.0, false));
+    assert!(ui.place_caret(r.x + 340.0, r.y + 10.0, false, 0.0));
     let before = ui.caret_rect();
     ui.frame(0.0);
     assert!(before.is_some_and(|c| c.x > 300.0));

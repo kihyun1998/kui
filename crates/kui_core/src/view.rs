@@ -824,6 +824,7 @@ pub struct Layer {
     pub(crate) label: String,
     pub(crate) child: Option<Box<Element>>,
     pub(crate) placement: Placement,
+    pub(crate) at: Option<[f32; 2]>,
     pub(crate) modal: bool,
     /// How dark the rest of the window is behind a modal one.
     pub(crate) backdrop: f32,
@@ -842,6 +843,7 @@ pub fn layer(label: impl Into<String>, view: impl View) -> Layer {
         label: label.into(),
         child: Some(Box::new(view.into_element())),
         placement: Placement::Center,
+        at: None,
         modal: false,
         backdrop: 0.45,
         lift: 0.0,

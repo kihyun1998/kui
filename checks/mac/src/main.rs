@@ -8,6 +8,10 @@ mod controls;
 mod example_controls;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
+#[path = "../../../examples/form/src/main.rs"]
+mod example_form;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
 #[path = "../../../examples/list/src/main.rs"]
 mod example_list;
 #[cfg(target_os = "macos")]
@@ -22,6 +26,8 @@ mod example_overlays;
 #[allow(dead_code)]
 #[path = "../../../examples/voiceover/src/main.rs"]
 mod example_voiceover;
+#[cfg(target_os = "macos")]
+mod form;
 #[cfg(target_os = "macos")]
 mod hand;
 #[cfg(target_os = "macos")]
@@ -46,13 +52,14 @@ mod voiceover;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("controls") => controls::run(),
+        Some("form") => form::run(),
         Some("list") => list::run(),
         Some("motion") => motion::run(),
         Some("overlays") => overlays::run(),
         Some("scroll") => scroll::run(),
         Some("voiceover") => voiceover::run(),
         _ => {
-            eprintln!("usage: cargo check-mac <controls|list|motion|overlays|scroll|voiceover>");
+            eprintln!("usage: cargo check-mac <controls|form|list|motion|overlays|scroll|voiceover>");
             std::process::exit(2);
         }
     }

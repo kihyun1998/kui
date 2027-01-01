@@ -1,6 +1,8 @@
 //! Runs kui in a desktop window, with winit for the window and wgpu for the GPU.
 
 mod access;
+mod clicks;
+mod clipboard;
 mod gpu;
 mod keys;
 mod motion;
@@ -13,8 +15,8 @@ use std::{
 use access::Access;
 use gpu::Gpu;
 pub use gpu::render_to_pixels;
-use keys::{Command, command};
-use kui_core::{Backend, Cursor, Edit, Key, Ui, on_wake};
+use keys::{Command, MAC, command};
+use kui_core::{Backend, Cursor, Key, Ui, on_wake};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
@@ -61,7 +63,6 @@ struct Runner {
     modifiers: ModifiersState,
     selecting: bool,
     cursor: Cursor,
-    clipboard: Option<arboard::Clipboard>,
     start: Instant,
     #[cfg(feature = "watch")]
     watcher: Option<Watcher>,
@@ -95,7 +96,8 @@ fn start(mut runner: Runner) {
 }
 
 impl Runner {
-    fn new(ui: Ui, title: String, size: (f32, f32)) -> Self {
+    fn new(mut ui: Ui, title: String, size: (f32, f32)) -> Self {
+        ui.set_clipboard(clipboard::System::new());
         Self {
             ui,
             title,
@@ -106,7 +108,6 @@ impl Runner {
             modifiers: ModifiersState::empty(),
             selecting: false,
             cursor: Cursor::Default,
-            clipboard: arboard::Clipboard::new().ok(),
             start: Instant::now(),
             #[cfg(feature = "watch")]
             watcher: None,
@@ -130,8 +131,9 @@ impl Runner {
     }
 
     fn draw(&mut self) {
+        let now = self.now();
         let Some((window, gpu, access)) = &mut self.window else { return };
-        let frame = self.ui.frame(self.start.elapsed().as_secs_f64());
+        let frame = self.ui.frame(now);
         #[cfg(feature = "watch")]
         let quads = frame.quads.to_vec();
         let drawn = gpu.draw(&frame);
@@ -161,11 +163,12 @@ impl Runner {
         result
     }
 
-    fn copy(&mut self) -> bool {
-        match (self.ui.selected_text(), &mut self.clipboard) {
-            (Some(text), Some(clipboard)) => clipboard.set_text(text).is_ok(),
-            _ => false,
-        }
+    fn scale(&self) -> f64 {
+        self.window.as_ref().map_or(1.0, |(window, ..)| window.scale_factor())
+    }
+
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
     }
 
     fn key(&mut self, event: KeyEvent) {
@@ -192,19 +195,9 @@ impl Runner {
                 self.ui.dismiss();
             }
             Some(Command::Scroll(step)) => self.ui.scroll_step(step),
-            Some(Command::Copy) => {
-                self.copy();
-            }
-            Some(Command::Cut) => {
-                if self.copy() {
-                    self.change(|ui| ui.edit(Edit::Insert(String::new())));
-                }
-            }
-            Some(Command::Paste) => {
-                if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
-                    self.change(|ui| ui.edit(Edit::Insert(text)));
-                }
-            }
+            Some(Command::Copy) => self.ui.copy(),
+            Some(Command::Cut) => self.change(Ui::cut),
+            Some(Command::Paste) => self.change(Ui::paste),
             _ => {}
         }
     }
@@ -260,7 +253,13 @@ impl ApplicationHandler<Event> for Runner {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                // On macOS an input method ends a syllable on a shortcut, and winit then keeps that key to itself.
+                if MAC && self.modifiers.super_key() && self.ui.is_composing() {
+                    self.change(Ui::finish_composing);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => self.key(event),
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::Focused(focused) => {
@@ -270,8 +269,7 @@ impl ApplicationHandler<Event> for Runner {
                 self.ui.set_active(focused);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.window.as_ref().map_or(1.0, |(w, ..)| w.scale_factor());
-                let at = position.to_logical::<f32>(scale);
+                let at = position.to_logical::<f32>(self.scale());
                 self.pointer = (at.x, at.y);
                 self.ui.pointer_moved(at.x, at.y);
                 if self.selecting {
@@ -279,19 +277,24 @@ impl ApplicationHandler<Event> for Runner {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let scale = self.window.as_ref().map_or(1.0, |(w, ..)| w.scale_factor());
+                let scale = self.scale();
                 match delta {
                     MouseScrollDelta::PixelDelta(by) => self.ui.scroll_by(x, y, -by.to_logical::<f32>(scale).y, false),
                     MouseScrollDelta::LineDelta(_, lines) => self.ui.scroll_by(x, y, -lines * WHEEL_LINE, true),
                 }
             }
             WindowEvent::CursorLeft { .. } => self.ui.pointer_left(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } if button == MouseButton::Right || MAC && button == MouseButton::Left && self.modifiers.control_key() => {
+                self.selecting = false;
+                self.change(|ui| ui.open_edit_menu(x, y, MAC));
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if self.ui.dismiss_at(x, y) || self.ui.grab_scrollbar(x, y) {
                     return;
                 }
-                let extend = self.modifiers.shift_key();
-                self.selecting = self.change(|ui| ui.place_caret(x, y, extend));
+                let (extend, now) = (self.modifiers.shift_key(), self.now());
+                self.ui.set_double_click(clicks::rule(self.scale() as f32));
+                self.selecting = self.change(|ui| ui.place_caret(x, y, extend, now));
                 if !self.selecting {
                     self.change(|ui| ui.blur_at(x, y));
                     self.ui.pointer_pressed(x, y);

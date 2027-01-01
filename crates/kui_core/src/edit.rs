@@ -2,10 +2,17 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::history::{Change, History, Moment};
+
 /// One editing step, from a key or a menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    /// Adds typed text, or puts it in place of the selection.
     Insert(String),
+    /// Like [`Insert`](Self::Insert), but never undone together with what was typed around it.
+    Paste(String),
+    /// Removes the selection, as a step of its own for undo.
+    Cut,
     /// Removes the selection, or from the caret back to a boundary.
     DeleteBack(Boundary),
     /// Removes the selection, or from the caret forward to a boundary.
@@ -13,6 +20,9 @@ pub enum Edit {
     Left { to: Boundary, select: bool },
     Right { to: Boundary, select: bool },
     SelectAll,
+    /// Takes back a whole run of typing or deleting, or a paste or a cut.
+    Undo,
+    Redo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,11 +43,13 @@ pub(crate) struct Editor {
     pub caret: usize,
     /// The part an input method is still composing.
     pub composing: Option<Range<usize>>,
+    before_composing: Option<Moment>,
+    history: History,
 }
 
 impl Editor {
     pub fn new(text: &str) -> Self {
-        Self { text: text.to_string(), anchor: text.len(), caret: text.len(), composing: None }
+        Self { text: text.to_string(), anchor: text.len(), caret: text.len(), ..Self::default() }
     }
 
     pub fn selection(&self) -> Range<usize> {
@@ -48,8 +60,11 @@ impl Editor {
         &self.text[self.selection()]
     }
 
-    /// Takes a new value from the app, keeping the caret as near as it can.
+    /// Takes a new value from the app, keeping the caret as near as it can. Undo does not go back past another value.
     pub fn replace_text(&mut self, text: &str) {
+        if self.text != text {
+            self.history = History::default();
+        }
         self.text = text.to_string();
         self.composing = None;
         self.anchor = floor_boundary(text, self.anchor);
@@ -57,6 +72,11 @@ impl Editor {
     }
 
     pub fn move_to(&mut self, at: usize, select: bool) {
+        self.history.close();
+        self.put_caret(at, select);
+    }
+
+    fn put_caret(&mut self, at: usize, select: bool) {
         self.caret = floor_boundary(&self.text, at);
         if !select {
             self.anchor = self.caret;
@@ -69,6 +89,39 @@ impl Editor {
         self.anchor = self.caret;
     }
 
+    fn now(&self) -> Moment {
+        Moment { text: self.text.clone(), anchor: self.anchor, caret: self.caret }
+    }
+
+    fn go_to(&mut self, moment: Moment) {
+        Moment { text: self.text, anchor: self.anchor, caret: self.caret } = moment;
+        self.composing = None;
+    }
+
+    fn change(&mut self, kind: Change, change: impl FnOnce(&mut Self)) {
+        let before = self.now();
+        change(self);
+        if self.text != before.text {
+            self.history.record(kind, before);
+        }
+    }
+
+    fn undo(&mut self) {
+        let shown = self.text.clone();
+        if let Some(before) = self.composing.take().and(self.before_composing.take()) {
+            self.go_to(before);
+        }
+        if let Some(before) = self.history.undo(&shown, self.now()) {
+            self.go_to(before);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(after) = self.history.redo(self.now()) {
+            self.go_to(after);
+        }
+    }
+
     fn target(&self) -> Range<usize> {
         self.composing.clone().unwrap_or_else(|| self.selection())
     }
@@ -78,23 +131,36 @@ impl Editor {
         if text.is_empty() && self.composing.is_none() {
             return;
         }
+        if self.composing.is_none() {
+            self.before_composing = Some(self.now());
+        }
         let range = self.target();
         let start = range.start;
-        self.replace(range, text);
+        self.change(Change::Typing, |e| e.replace(range, text));
         self.composing = (!text.is_empty()).then_some(start..start + text.len());
-        self.move_to(start + caret.unwrap_or(text.len()).min(text.len()), false);
+        self.put_caret(start + caret.unwrap_or(text.len()).min(text.len()), false);
     }
 
     /// Puts finished text in place of what was being composed.
     pub fn commit(&mut self, text: &str) {
         let range = self.target();
         self.composing = None;
-        self.replace(range, text);
+        self.change(Change::Typing, |e| e.replace(range, text));
     }
 
     /// Keeps what was being composed as ordinary text.
     pub fn finish_composing(&mut self) {
         self.composing = None;
+    }
+
+    pub fn word_at(&self, at: usize) -> Range<usize> {
+        let words = self.text.split_word_bound_indices().map(|(start, word)| start..start + word.len());
+        words.take_while(|word| word.start <= at).last().unwrap_or_default()
+    }
+
+    pub fn select(&mut self, selection: Range<usize>) {
+        self.move_to(selection.start, false);
+        self.move_to(selection.end, true);
     }
 
     fn before(&self, to: Boundary) -> usize {
@@ -117,31 +183,35 @@ impl Editor {
     }
 
     pub fn apply(&mut self, edit: Edit) {
-        self.finish_composing();
+        if !matches!(edit, Edit::Undo | Edit::Redo) {
+            self.finish_composing();
+        }
         let selection = self.selection();
         match edit {
-            Edit::Insert(text) => {
-                let line: String = text.chars().filter_map(|c| if c == '\n' { Some(' ') } else { (!c.is_control()).then_some(c) }).collect();
-                self.replace(selection, &line);
-            }
+            Edit::Undo => self.undo(),
+            Edit::Redo => self.redo(),
+            Edit::Insert(text) => self.change(Change::Typing, |e| e.replace(selection, &one_line(&text))),
+            Edit::Paste(text) => self.change(Change::Whole, |e| e.replace(selection, &one_line(&text))),
+            Edit::Cut => self.change(Change::Whole, |e| e.replace(selection, "")),
             Edit::DeleteBack(to) => {
                 let range = if selection.is_empty() { self.before(to)..self.caret } else { selection };
-                self.replace(range, "");
+                self.change(Change::Deleting, |e| e.replace(range, ""));
             }
             Edit::DeleteForward(to) => {
                 let range = if selection.is_empty() { self.caret..self.after(to) } else { selection };
-                self.replace(range, "");
+                self.change(Change::Deleting, |e| e.replace(range, ""));
             }
             Edit::Left { to: Boundary::Character, select: false } if !selection.is_empty() => self.move_to(selection.start, false),
             Edit::Right { to: Boundary::Character, select: false } if !selection.is_empty() => self.move_to(selection.end, false),
             Edit::Left { to, select } => self.move_to(self.before(to), select),
             Edit::Right { to, select } => self.move_to(self.after(to), select),
-            Edit::SelectAll => {
-                self.anchor = 0;
-                self.caret = self.text.len();
-            }
+            Edit::SelectAll => self.select(0..self.text.len()),
         }
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.chars().filter_map(|c| if c == '\n' { Some(' ') } else { (!c.is_control()).then_some(c) }).collect()
 }
 
 pub(crate) fn floor_boundary(text: &str, at: usize) -> usize {

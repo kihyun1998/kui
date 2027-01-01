@@ -2,14 +2,16 @@ use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 
 use crate::{
     brush::{Brush, snap},
+    clicks::{Clicks, DoubleClick},
     control::{Feel, Grip, LABEL, TabRow, knob_lands_on, paint_tabs, paint_toggle},
     edit::{Edit, Editor, floor_boundary},
+    edit_menu::{Clipboard, EditWords},
     motion::{Animation, Around, Inside, Spot, Travel},
     scene::{Clip, Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
     spring::{REST_PIXELS, REST_UNIT},
     state::{self, Cell, Cx},
-    text::{ROUNDING_SLACK, Style, Text},
+    text::{ROUNDING_SLACK, Run, Style, Text},
     theme::{Paint, Theme},
     tick::Mark,
     toast::Toaster,
@@ -18,6 +20,7 @@ use crate::{
 };
 
 mod access;
+mod edit_menu;
 mod overlay;
 mod toast;
 mod tooltip;
@@ -308,6 +311,14 @@ impl Content {
     }
 }
 
+#[derive(Clone, Default)]
+enum Grain {
+    #[default]
+    Character,
+    Word(Range<usize>),
+    All,
+}
+
 #[derive(Clone, Copy)]
 struct Room {
     most: [f32; 2],
@@ -397,6 +408,11 @@ pub struct Ui {
     opener: Option<NodeId>,
     tooltip: Tooltip,
     toaster: Toaster,
+    clicks: Clicks,
+    grain: Grain,
+    clipboard: Option<Box<dyn Clipboard>>,
+    edit_words: EditWords,
+    answered: Rc<std::cell::Cell<Option<edit_menu::Answer>>>,
 }
 
 thread_local! {
@@ -444,6 +460,11 @@ impl Ui {
             opener: None,
             tooltip: Tooltip::new(next_id()),
             toaster: Toaster::new(next_id()),
+            clicks: Clicks::default(),
+            grain: Grain::default(),
+            clipboard: None,
+            edit_words: EditWords::default(),
+            answered: Rc::default(),
         };
         ui.root = ui.mount(root.into_element(), None, 0);
         ui
@@ -473,6 +494,11 @@ impl Ui {
     /// Tells whether the system asks for reduced motion. Then everything goes straight to where it is going.
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion = reduced;
+    }
+
+    /// Sets how close together two presses are a double click, for [`place_caret`](Self::place_caret).
+    pub fn set_double_click(&mut self, rule: DoubleClick) {
+        self.clicks.rule = rule;
     }
 
     /// Asks for the whole glyph atlas again, for a backend that lost its texture.
@@ -1174,7 +1200,10 @@ impl Ui {
 
     /// The nearest container around a layer that is more than a component.
     fn anchor(&self, id: NodeId) -> Rect {
-        if let Some(button) = self.menu_button(id) {
+        if let Some([x, y]) = self.layer(id).and_then(|layer| layer.at) {
+            return Rect { x, y, ..Rect::default() };
+        }
+        if let Some(button) = self.menu_owner(id) {
             return self.nodes[&button].rect;
         }
         let mut parent = self.nodes[&id].parent;
@@ -1194,7 +1223,8 @@ impl Ui {
         let (Content::Layer(layer), Some(child)) = (&node.content, node.children.first().copied()) else { return };
         let follows = layer.placement.follows_container();
         let Rect { w, h, .. } = self.nodes[&child].rect;
-        let (over, under) = (anchor.y - LAYER_GAP - h, anchor.y + anchor.h + LAYER_GAP);
+        let gap = if layer.at.is_some() { 0.0 } else { LAYER_GAP };
+        let (over, under) = (anchor.y - gap - h, anchor.y + anchor.h + gap);
         let fits_over = over >= WINDOW_MARGIN;
         let fits_under = under + h <= self.height - WINDOW_MARGIN;
         let (x, y) = match layer.placement {
@@ -1258,13 +1288,14 @@ impl Ui {
             let list = item.parent?;
             Some((list, [item.rect.y - self.nodes[&list].rect.y, item.rect.h]))
         });
+        let typed_in = self.typed_in();
         for (id, node) in &mut self.nodes {
             let held = held.filter(|(h, _)| h == id).map(|(_, at)| at);
             node.animation.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
             node.animation.press.target = f32::from(u8::from(held.is_some() || self.pressed == Some(*id) && self.hovered == Some(*id)));
             self.animating |= held.is_some_and(|at| node.hold(at, passed));
             if let Content::Input { .. } = node.content {
-                node.animation.on.to([f32::from(u8::from(self.focused == Some(*id)))], true);
+                node.animation.on.to([f32::from(u8::from(typed_in == Some(*id)))], true);
             }
             if let Content::Flex(Flex { highlight: true, .. }) = node.content {
                 node.highlight(aimed.filter(|(list, _)| list == id).map(|(_, at)| at));
@@ -1531,6 +1562,7 @@ impl Ui {
             let Content::Layer(layer) = &self.nodes[id].content else { continue };
             if let Some(action) = layer.on_dismiss.clone() {
                 action();
+                self.answer_edit_menu();
                 return true;
             }
             if layer.modal {
@@ -1570,6 +1602,7 @@ impl Ui {
     }
 
     fn paint_input(&mut self, id: NodeId, rect: Rect, theme: &Theme) {
+        let is_typed_in = self.typed_in() == Some(id);
         let node = &self.nodes[&id];
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
@@ -1587,8 +1620,7 @@ impl Ui {
         let run = brush.text.run(&editor.text, INPUT_FONT);
         let span = |r: &Range<usize>| (x + run.x_at(r.start), run.x_at(r.end) - run.x_at(r.start));
         let selection = editor.selection();
-        let focused = self.focused == Some(id);
-        if focused && !selection.is_empty() {
+        if is_typed_in && !selection.is_empty() {
             let (x, w) = span(&selection);
             brush.scene.rect(Rect { x, y: middle - 10.5, w, h: 21.0 }, 0.0, theme.accent.alpha(0.3));
         }
@@ -1598,7 +1630,7 @@ impl Ui {
             let (x, w) = span(composing);
             brush.scene.rect(Rect { x, y: middle + 9.5, w, h: 1.5 }, 0.0, theme.text);
         }
-        if focused && self.caret_shown && selection.is_empty() {
+        if self.focused == Some(id) && self.caret_shown && selection.is_empty() {
             brush.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 9.0, w: CARET_WIDTH, h: 18.0 }, 0.0, theme.accent);
         }
         brush.scene.clip = clip;
@@ -1760,6 +1792,7 @@ impl Ui {
 
     pub fn pointer_pressed(&mut self, x: f32, y: f32) {
         self.pointer_moved(x, y);
+        self.clicks.forget();
         self.stale |= self.tooltip.press(self.hovered.and_then(|id| self.explained(id)));
         self.pressed = self.hovered.filter(|id| !self.is_input(*id));
         self.grip = match self.hovered {
@@ -1801,6 +1834,7 @@ impl Ui {
                 if let Some(action) = action {
                     action();
                 }
+                self.answer_edit_menu();
             }
             Some(Content::Toggle { on, .. }) => self.turn(id, !on),
             Some(Content::Tab) => {
@@ -1880,6 +1914,12 @@ impl Ui {
         }
     }
 
+    fn typed_in(&self) -> Option<NodeId> {
+        let id = self.focused?;
+        let owner = self.menu_of(id).and_then(|menu| self.menu_owner(menu));
+        Some(owner.filter(|id| self.is_input(*id)).unwrap_or(id))
+    }
+
     fn focused_input(&mut self) -> Option<NodeId> {
         self.focused.filter(|id| self.is_input(*id))
     }
@@ -1944,28 +1984,56 @@ impl Ui {
         }
     }
 
-    /// Focuses the input under the pointer and puts the caret there. Returns `false` when there is none.
-    pub fn place_caret(&mut self, x: f32, y: f32, select: bool) -> bool {
+    /// Takes a press at `now` seconds: focuses the input under the pointer and puts the caret there. Returns `false` when there is none.
+    ///
+    /// With `select` the selection is stretched to there instead. The second press in a row selects a word and the third everything.
+    pub fn place_caret(&mut self, x: f32, y: f32, select: bool, now: f64) -> bool {
         let Some(id) = self.target_at(x, y).filter(|id| self.is_input(*id)) else { return false };
         let select = select && self.focused == Some(id);
         self.set_focus(Some(id), false);
         self.finish_composing();
-        self.caret_to(id, x, select);
+        if select {
+            self.clicks.forget();
+        }
+        self.grain = match self.clicks.press(id, [x, y], now) {
+            1 => Grain::Character,
+            2 => Grain::Word(self.word_under(id, x)),
+            _ => Grain::All,
+        };
+        match self.grain {
+            Grain::Character => self.caret_to(id, x, select),
+            Grain::Word(_) => self.select_to(x),
+            Grain::All => self.change(id, |e| e.apply(Edit::SelectAll)),
+        }
         true
     }
 
-    /// Stretches the selection of the focused input to the pointer, which may be outside it.
+    /// Stretches the selection of the focused input to the pointer, which may be outside it. After a double click it goes by words. While a syllable is composed it does nothing.
     pub fn select_to(&mut self, x: f32) {
-        if let Some(id) = self.focused_input() {
-            self.caret_to(id, x, true);
+        let Some(id) = self.focused_input().filter(|_| !self.is_composing()) else { return };
+        match self.grain.clone() {
+            Grain::Character => self.caret_to(id, x, true),
+            Grain::Word(first) => {
+                let word = self.word_under(id, x);
+                self.change(id, |e| e.select(if word.start < first.start { first.end..word.start } else { first.start..word.end }));
+            }
+            Grain::All => {}
         }
     }
 
+    fn line_at(&mut self, id: NodeId, x: f32) -> Option<(Rc<Run>, &Editor, f32)> {
+        let Node { content: Content::Input { editor, scroll, .. }, rect, .. } = &self.nodes[&id] else { return None };
+        Some((self.text.run(&editor.text, INPUT_FONT), editor, x - rect.x - INPUT_PADDING + scroll))
+    }
+
     fn caret_to(&mut self, id: NodeId, x: f32, select: bool) {
-        let Node { content: Content::Input { editor, scroll, .. }, rect, .. } = &self.nodes[&id] else { return };
-        let run = self.text.run(&editor.text, INPUT_FONT);
-        let at = run.byte_at(x - rect.x - INPUT_PADDING + scroll, editor.text.len());
+        let Some((run, editor, x)) = self.line_at(id, x) else { return };
+        let at = run.byte_at(x, editor.text.len());
         self.change(id, |e| e.move_to(at, select));
+    }
+
+    fn word_under(&mut self, id: NodeId, x: f32) -> Range<usize> {
+        self.line_at(id, x).map_or(0..0, |(run, editor, x)| editor.word_at(run.byte_under(x)))
     }
 
     /// Where the caret is, for an input method to put its window beside.

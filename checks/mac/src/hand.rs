@@ -2,7 +2,7 @@ use kui_core::{Rect, Role, Semantics, Ui};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowOcclusionState};
 use objc2_core_foundation::CGPoint;
-use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGScrollEventUnit};
 use objc2_foundation::{NSPoint, NSRect, NSString};
 use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -80,6 +80,10 @@ impl<'a> Hand<'a> {
         unsafe { msg_send![&delegate, windowDidBecomeKey: std::ptr::null::<AnyObject>()] }
     }
 
+    pub fn keep_mouse_out(&self) {
+        self.ns_window().setIgnoresMouseEvents(true);
+    }
+
     pub fn is_covered(&self) -> bool {
         !self.ns_window().occlusionState().contains(NSWindowOcclusionState::Visible)
     }
@@ -121,21 +125,42 @@ impl<'a> Hand<'a> {
         self.mouse(&[NSEventType::LeftMouseUp], x, y);
     }
 
+    pub fn right_click(&self, x: f32, y: f32, with_control: bool) {
+        if with_control {
+            self.mouse_with(NSEventModifierFlags::Control, &[NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp], x, y);
+        } else {
+            self.mouse(&[NSEventType::MouseMoved, NSEventType::RightMouseDown, NSEventType::RightMouseUp], x, y);
+        }
+    }
+
     fn mouse(&self, kinds: &[NSEventType], x: f32, y: f32) {
+        self.mouse_with(NSEventModifierFlags::empty(), kinds, x, y);
+    }
+
+    fn mouse_with(&self, held: NSEventModifierFlags, kinds: &[NSEventType], x: f32, y: f32) {
         let at = NSPoint::new(x.into(), (self.height() - y).into());
         for kind in kinds {
-            Self::post(NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 *kind,
                 at,
-                NSEventModifierFlags::empty(),
+                held,
                 0.0,
                 self.number(),
                 None,
                 0,
                 1,
                 1.0,
-            ));
+            );
+            let is_right = [NSEventType::RightMouseDown, NSEventType::RightMouseUp].contains(kind);
+            Self::post(if is_right { event.and_then(|event| Self::with_right_button(&event)) } else { event });
         }
+    }
+
+    /// AppKit gives every mouse event it makes button 0, the left one, and winit goes by that number.
+    fn with_right_button(event: &NSEvent) -> Option<Retained<NSEvent>> {
+        let event = event.CGEvent()?;
+        CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventButtonNumber, 1);
+        NSEvent::eventWithCGEvent(&event)
     }
 
     pub fn buttons<'b>(&'b self, label: &'b str) -> impl Iterator<Item = &'b Semantics> {
@@ -148,13 +173,45 @@ impl<'a> Hand<'a> {
         self.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
     }
 
-    pub fn key(&self, (text, code): (&str, u16)) {
+    pub fn key(&self, key: (&str, u16)) {
+        self.key_with(NSEventModifierFlags::empty(), key);
+    }
+
+    pub fn shortcut(&self, shift: bool, key: (&str, u16)) {
+        let held = NSEventModifierFlags::Command;
+        self.key_with(if shift { held | NSEventModifierFlags::Shift } else { held }, key);
+    }
+
+    pub fn input_source(&self) -> String {
+        self.view().inputContext().and_then(|context| context.selectedKeyboardInputSource()).map(|name| name.to_string()).unwrap_or_default()
+    }
+
+    /// Presses a key as a keyboard does, so that it goes through the input method, which passes over what `key` sends.
+    pub fn strike(&self, code: u16) {
+        [true, false].into_iter().for_each(|down| Self::post(Self::struck(code, down, CGEventFlags::empty())));
+    }
+
+    pub fn strike_shortcut(&self, code: u16) {
+        const COMMAND: u16 = 55;
+        let held = CGEventFlags::MaskCommand;
+        for (code, down, flags) in [(COMMAND, true, held), (code, true, held), (code, false, held), (COMMAND, false, CGEventFlags::empty())] {
+            Self::post(Self::struck(code, down, flags));
+        }
+    }
+
+    fn struck(code: u16, down: bool, flags: CGEventFlags) -> Option<Retained<NSEvent>> {
+        let event = CGEvent::new_keyboard_event(None, code, down)?;
+        CGEvent::set_flags(Some(&event), flags);
+        NSEvent::eventWithCGEvent(&event)
+    }
+
+    fn key_with(&self, held: NSEventModifierFlags, (text, code): (&str, u16)) {
         let text = NSString::from_str(text);
         for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
             Self::post(NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 kind,
                 NSPoint::ZERO,
-                NSEventModifierFlags::empty(),
+                held,
                 0.0,
                 self.number(),
                 None,

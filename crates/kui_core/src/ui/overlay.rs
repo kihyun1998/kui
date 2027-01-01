@@ -16,9 +16,12 @@ impl Ui {
         self.layer(id).is_some_and(|layer| layer.kind == LayerKind::Menu)
     }
 
-    /// The button that a menu belongs to.
-    pub(super) fn menu_button(&self, menu: NodeId) -> Option<NodeId> {
+    /// The button or the input that a menu belongs to.
+    pub(super) fn menu_owner(&self, menu: NodeId) -> Option<NodeId> {
         let holder = self.nodes[&menu].parent.filter(|_| self.is_menu(menu))?;
+        if self.is_input(holder) {
+            return Some(holder);
+        }
         let is_button = |id: &NodeId| matches!(press_kind(&self.nodes[id]), Some(PressKind::MenuButton { .. }));
         self.nodes[&holder].children.iter().copied().find(is_button)
     }
@@ -43,12 +46,14 @@ impl Ui {
     /// The open menu that the keyboard is in, or on the button of when it has no items.
     fn focused_menu(&self) -> Option<NodeId> {
         let id = self.focused?;
-        self.menu_of(id).or_else(|| self.layers.iter().copied().find(|layer| self.menu_button(*layer) == Some(id)))
+        self.menu_of(id).or_else(|| self.layers.iter().copied().find(|layer| self.menu_owner(*layer) == Some(id)))
     }
 
     pub(super) fn close_menu(&mut self) -> bool {
         let Some(menu) = self.focused_menu().and_then(|menu| self.layer(menu)) else { return false };
-        menu.on_dismiss.clone().inspect(|close| close()).is_some()
+        let closed = menu.on_dismiss.clone().inspect(|close| close()).is_some();
+        self.answer_edit_menu();
+        closed
     }
 
     pub(super) fn press_key_in(&mut self, menu: NodeId, item: NodeId, key: Key) -> bool {
@@ -112,26 +117,27 @@ impl Ui {
                 self.holders.push((id, [self.focused.or(opened_by), under_toast]));
                 let first = self.first_stop();
                 self.move_focus_to(first);
-            } else if let Some(button) = self.menu_button(id).filter(|_| is_new) {
-                self.holders.push((id, [Some(button), None]));
-                self.move_focus_to(Some(button));
+            } else if let Some(owner) = self.menu_owner(id).filter(|_| is_new) {
+                self.holders.push((id, [Some(owner), None]));
+                self.move_focus_to(Some(owner));
             }
         }
         let open = self.holders.last().map(|(id, _)| *id).filter(|id| self.is_menu(*id));
-        let waits = |menu: &NodeId| self.focused.is_none_or(|id| Some(id) == self.menu_button(*menu));
+        let waits = |menu: &NodeId| self.focused.is_none_or(|id| Some(id) == self.menu_owner(*menu));
         let Some(first) = open.filter(waits).and_then(|menu| self.first_item(menu)) else { return false };
         self.move_focus_to(Some(first));
         self.reveal(first, false);
         true
     }
 
-    /// Measures a menu, which gets no more height than there is on the side of its button with more room.
+    /// Measures a menu, which gets no more height than there is on the side of its button with more room, or in the window if it has no button.
     pub(super) fn measure_menu(&mut self, id: NodeId) {
         let node = &self.nodes[&id];
-        let (Content::Layer(view::Layer { kind: LayerKind::Menu, fit, .. }), Some(child)) = (&node.content, node.children.first().copied()) else { return };
+        let (Content::Layer(view::Layer { kind: LayerKind::Menu, fit, at, .. }), Some(child)) = (&node.content, node.children.first().copied()) else { return };
         let (anchor, fit) = (self.anchor(id), *fit);
         let taken = LAYER_GAP + WINDOW_MARGIN;
-        let most = (anchor.y - taken).max(self.height - anchor.y - anchor.h - taken).max(0.0);
+        let beside = (anchor.y - taken).max(self.height - anchor.y - anchor.h - taken);
+        let most = if at.is_some() { self.height - 2.0 * WINDOW_MARGIN } else { beside }.max(0.0);
         self.measure_surface(child, fit, Room::up_to([(self.width - 2.0 * WINDOW_MARGIN).max(0.0), most]));
     }
 
@@ -139,15 +145,17 @@ impl Ui {
     pub(super) fn grown(&self, layer: NodeId) -> Option<(Grown, f32)> {
         const START: f32 = 20.0;
         let node = &self.nodes[&layer];
-        let (button, at) = (self.nodes[&self.menu_button(layer)?].rect, node.animation.presence());
+        let (menu, at) = (self.layer(layer).filter(|_| self.is_menu(layer))?, node.animation.presence());
         if at == 1.0 {
             return None;
         }
-        let surface = &self.nodes[node.children.first()?];
-        let start = Rect { w: button.w, h: START, ..surface.rect };
-        let is_over = surface.rect.y < button.y;
-        let start = if is_over { Rect { y: surface.rect.y + surface.rect.h - START, ..start } } else { start };
-        let grown = Grown { body: start.mix(surface.rect, at), inside: eased(0.2, 0.9, at), shift: [0.0; 2] };
+        let (surface, anchor) = (self.nodes[node.children.first()?].rect, self.anchor(layer));
+        let bottom = surface.y + surface.h - START;
+        let start = match menu.at {
+            Some([x, y]) => Rect { x: x.min(surface.x + surface.w - START).max(surface.x), y: y.min(bottom).max(surface.y), w: START, h: START },
+            None => Rect { y: if surface.y < anchor.y { bottom } else { surface.y }, w: anchor.w, h: START, ..surface },
+        };
+        let grown = Grown { body: start.mix(surface, at), inside: eased(0.2, 0.9, at), shift: [0.0; 2] };
         Some((grown, (2.0 * at).min(1.0)))
     }
 }

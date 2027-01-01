@@ -19,13 +19,13 @@
 use std::borrow::Cow;
 
 pub use kui_core::{
-    Align, Button, Children, Color, Component, Cx, Dialog, Element, Flex, Input, Layer, List, Menu, MenuItem, Motion, Paint, Radius, Scroll, State, Tabs, Text, Theme, Toast,
+    Align, Button, Children, Color, Component, Cx, Dialog, EditWords, Element, Flex, Input, Layer, List, Menu, MenuItem, Motion, Paint, Radius, Scroll, State, Tabs, Text, Theme, Toast,
     Toasts, Toggle, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu, row, scroll, switch, tabs, text, themed, toast,
 };
 
 pub mod prelude {
     pub use crate::{
-        Align, App, Color, Cx, Motion, Radius, State, Theme, Toasts, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu,
+        Align, App, Color, Cx, EditWords, Motion, Radius, State, Theme, Toasts, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu,
         row, scroll, switch, tabs, text, themed, toast,
     };
 }
@@ -36,11 +36,12 @@ pub struct App {
     title: String,
     size: (f32, f32),
     fonts: Vec<Vec<u8>>,
+    edit_words: EditWords,
 }
 
 impl App {
     pub fn new<F: for<'a> Component<'a> + 'static>(root: F) -> Self {
-        Self { root: component(root), title: "kui".into(), size: (480.0, 360.0), fonts: Vec::new() }
+        Self { root: component(root), title: "kui".into(), size: (480.0, 360.0), fonts: Vec::new(), edit_words: EditWords::default() }
     }
 
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -60,10 +61,17 @@ impl App {
         self
     }
 
+    /// Sets what the right-click menu of a text input says on the desktop: [`EditWords::korean`], or words of your own. It is in English without it.
+    pub fn edit_words(mut self, words: EditWords) -> Self {
+        self.edit_words = words;
+        self
+    }
+
     pub fn run(self) {
         #[cfg(target_arch = "wasm32")]
         self.fonts.iter().for_each(|font| kui_web::add_font(font));
-        let ui = kui_core::Ui::new(self.root, self.fonts);
+        let mut ui = kui_core::Ui::new(self.root, self.fonts);
+        ui.set_edit_words(self.edit_words);
         #[cfg(target_arch = "wasm32")]
         kui_web::run(ui, self.title);
         #[cfg(not(target_arch = "wasm32"))]

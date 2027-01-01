@@ -96,15 +96,27 @@ export async function check(example, { width, height, seconds = 50 }, body) {
       ok,
       mouse,
       hover: (x, y) => mouse('mouseMoved', x, y, { button: 'none', buttons: 0 }),
-      async click(x, y) {
+      async click(x, y, count = 1) {
         await page.hover(x, y);
-        await mouse('mousePressed', x, y);
-        await mouse('mouseReleased', x, y);
+        for (let clickCount = 1; clickCount <= count; clickCount++) {
+          await mouse('mousePressed', x, y, { clickCount });
+          await mouse('mouseReleased', x, y, { clickCount });
+        }
         await settled();
       },
       async key(key, keyCode, text, autoRepeat = false) {
         const event = { key, code: key, windowsVirtualKeyCode: keyCode };
         await send('Input.dispatchKeyEvent', { type: 'keyDown', text, autoRepeat, ...event });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+        await settled();
+      },
+      async type(text) {
+        for (const key of text) await page.key(key, key.toUpperCase().charCodeAt(0), key);
+      },
+      async edit(command) {
+        const mac = process.platform === 'darwin';
+        const event = { key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: (mac ? 4 : 2) | (command === 'redo' ? 8 : 0) };
+        await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', commands: [command], ...event });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
         await settled();
       },

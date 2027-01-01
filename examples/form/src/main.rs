@@ -1,6 +1,6 @@
 use kui::prelude::*;
 
-fn form(cx: &mut Cx) -> impl View {
+pub fn form(cx: &mut Cx) -> impl View {
     let dark = cx.state(|| false);
     let name = cx.state(String::new);
     let sent = cx.state(String::new);
@@ -33,5 +33,5 @@ fn form(cx: &mut Cx) -> impl View {
 }
 
 fn main() {
-    App::new(form).title("kui 입력").size(520.0, 480.0).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
+    App::new(form).title("kui 입력").size(520.0, 480.0).edit_words(EditWords::korean()).font(include_bytes!("../../../assets/fonts/KuiSans-hangul.ttf")).run();
 }

@@ -3,7 +3,7 @@
 kui is a free, open source Rust UI framework with a component library in the spirit of [uiarc](https://github.com/kuratlielia/uiarc). The first priority is a smooth screen. The final name is chosen before the first release, because `kui` is taken on crates.io.
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
-2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go, and a description of the desktop window for VoiceOver on macOS.
+2. **Foundations.** Done: theme, one-line text input with undo and a right-click menu, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go, and a description of the desktop window for VoiceOver on macOS.
 3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list, Dialog, Dropdown menu, Tooltip, Toast.
 4. **Before release:** Windows and Linux used by a person at a real computer ([#11](https://github.com/kihyun1998/kui/issues/11)); Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
@@ -22,7 +22,9 @@ Mobile and embedded Linux come after the first release.
 - An app must bring its own font. System fonts and loading fonts in slices are not built.
 - Colour emoji are not drawn.
 - Desktop Korean input was tried by hand on macOS only: finishing a syllable with an arrow, Enter or Tab, clicking away while composing, and copy, paste and select all on the Korean layout. Windows and Linux are untried, and on Windows the caret of a composition is expected to be in the wrong place ([#11](https://github.com/kihyun1998/kui/issues/11)).
-- Text fields have no undo, no double-click selection and no right-click menu on the desktop.
+- In Chrome, undo takes back Korean one syllable at a time, which is the browser's own way, while on the desktop it takes back a whole run of typing.
+- The right-click menu of a text field cannot be opened from the keyboard or by a screen reader, and has only kui's four items on the desktop: none of the system's, such as Look Up, and none of an app's own. Its words are set when the app starts.
+- On Windows and Linux, undo, double clicks and the right-click menu of text fields were not tried ([#11](https://github.com/kihyun1998/kui/issues/11)). On macOS it is not known whether the system asks before Paste in that menu reads the clipboard.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
 - Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find only reaches the rows in view. A screen reader in a browser reaches only those as well. On macOS the next item past them is there too, and going to it scrolls.
 - A tooltip is one line of text and is cut where it is wider than the window. Only what takes the keyboard can have one.

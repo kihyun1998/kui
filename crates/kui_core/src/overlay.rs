@@ -2,10 +2,10 @@ use std::{any::TypeId, rc::Rc};
 
 use crate::{
     scene::Color,
-    state::{Cx, State},
+    state::Cx,
     theme::{Paint, Token},
     tick::Mark,
-    view::{Align, ButtonLook, Children, Element, Kind, LayerKind, Motion, Press, PressKind, Scroll, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
+    view::{Align, ButtonLook, Children, Element, Kind, Layer, LayerKind, Motion, Press, PressKind, Scroll, View, Weight, card, column, layer, plain, pressable, row, scroll, text},
 };
 
 const DIALOG_WIDTH: f32 = 360.0;
@@ -119,7 +119,7 @@ impl MenuItem {
     }
 
     /// `marked` keeps room for the mark of the chosen item.
-    fn build(&self, marked: bool, open: State<bool>) -> Element {
+    fn build(&self, marked: bool, close: Rc<dyn Fn()>) -> Element {
         let ink = if self.chosen == Some(true) { Token::AccentText } else { Token::Text };
         let name = text(self.label.clone()).weight(Weight::Medium).color(ink).grow(1.0);
         let shortcut = self.shortcut.clone().map(|keys| text(keys).color(Token::Secondary));
@@ -127,7 +127,7 @@ impl MenuItem {
         let mark = marked.then(|| plain(Kind::Mark(Mark::Tick, TICK, paint)));
         let action = self.on_choose.clone();
         let choose = move || {
-            open.set(false);
+            close();
             action.iter().for_each(|action| action());
         };
         let mut line = row((name, shortcut, mark)).gap(ITEM_GAP).align_cross(Align::Center);
@@ -135,6 +135,17 @@ impl MenuItem {
         line.press = Some(Press { kind: PressKind::MenuItem { chosen: self.chosen }, hovered: (Token::Text.into(), 0.0), on_click: Some(Rc::new(choose)) });
         line.into_element()
     }
+}
+
+pub(crate) fn menu_layer(label: &str, items: &[MenuItem], width: Option<f32>, close: impl Fn() + 'static) -> Layer {
+    let close: Rc<dyn Fn()> = Rc::new(close);
+    let marked = items.iter().any(|item| item.chosen.is_some());
+    let mut rows = column(items.iter().map(|item| item.build(marked, close.clone())).collect::<Vec<_>>()).stretch();
+    rows.highlight = true;
+    let surface = card(scroll(rows)).padding(MENU_PADDING).radius(MENU_RADIUS).stretch();
+    let mut menu = layer(label, surface).below();
+    (menu.kind, menu.fit, menu.on_dismiss) = (LayerKind::Menu, Some(width.map_or(MENU_WIDTH, |width| [width; 2])), Some(close));
+    menu
 }
 
 /// A button that opens a list of things to choose from.
@@ -169,12 +180,7 @@ impl Menu {
 
     fn build(&self, cx: &mut Cx) -> Element {
         let open = cx.state(|| false);
-        let marked = self.items.iter().any(|item| item.chosen.is_some());
-        let mut rows = column(self.items.iter().map(|item| item.build(marked, open)).collect::<Vec<_>>()).stretch();
-        rows.highlight = true;
-        let surface = card(scroll(rows)).padding(MENU_PADDING).radius(MENU_RADIUS).stretch();
-        let mut menu = layer(self.label.clone(), surface).below().on_dismiss(move || open.set(false));
-        (menu.kind, menu.fit) = (LayerKind::Menu, Some(self.width.map_or(MENU_WIDTH, |width| [width; 2])));
+        let menu = menu_layer(&self.label, &self.items, self.width, move || open.set(false));
         let (ink, fill, hovered) = ButtonLook::Secondary.colors();
         let toggle = move || open.update(|open| *open = !*open);
         let press = Press { kind: PressKind::MenuButton { open: open.get() }, hovered, on_click: Some(Rc::new(toggle)) };

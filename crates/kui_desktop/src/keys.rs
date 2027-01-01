@@ -24,7 +24,7 @@ pub enum Command {
     Scroll(ScrollStep),
 }
 
-const MAC: bool = cfg!(target_os = "macos");
+pub const MAC: bool = cfg!(target_os = "macos");
 
 /// What a key press means. `typing` tells whether an input has the keyboard.
 pub fn command(event: &KeyEvent, modifiers: ModifiersState, typing: bool) -> Option<Command> {
@@ -79,6 +79,8 @@ fn read(key: &Key, physical: PhysicalKey, text: Option<&str>, modifiers: Modifie
                 'c' => Some(Command::Copy),
                 'x' => Some(Command::Cut),
                 'v' => Some(Command::Paste),
+                'z' => Some(Command::Edit(if select { Edit::Redo } else { Edit::Undo })),
+                'y' if !MAC => Some(Command::Edit(Edit::Redo)),
                 _ => None,
             };
         }
@@ -100,6 +102,8 @@ fn letter(key: &Key, physical: PhysicalKey) -> Option<char> {
         PhysicalKey::Code(KeyCode::KeyC) => Some('c'),
         PhysicalKey::Code(KeyCode::KeyX) => Some('x'),
         PhysicalKey::Code(KeyCode::KeyV) => Some('v'),
+        PhysicalKey::Code(KeyCode::KeyY) => Some('y'),
+        PhysicalKey::Code(KeyCode::KeyZ) => Some('z'),
         _ => None,
     }
 }
@@ -145,6 +149,18 @@ mod tests {
         assert_eq!(character("ㅊ", KeyCode::KeyC, SHORTCUT), Some(Command::Copy));
         assert_eq!(character("ㅍ", KeyCode::KeyV, SHORTCUT), Some(Command::Paste));
         assert_eq!(character("c", KeyCode::KeyI, SHORTCUT), Some(Command::Copy));
+    }
+
+    #[test]
+    fn undo_and_redo_have_the_keys_of_the_system_also_on_a_korean_layout() {
+        let (undo, redo) = (Some(Command::Edit(Edit::Undo)), Some(Command::Edit(Edit::Redo)));
+        let shifted = SHORTCUT | ModifiersState::SHIFT;
+        for (z, shifted_z, y) in [("z", "Z", "y"), ("ㅋ", "ㅋ", "ㅛ")] {
+            assert_eq!(character(z, KeyCode::KeyZ, SHORTCUT), undo);
+            assert_eq!(character(shifted_z, KeyCode::KeyZ, shifted), redo);
+            assert_eq!(character(y, KeyCode::KeyY, SHORTCUT), if MAC { None } else { Some(Command::Edit(Edit::Redo)) });
+        }
+        assert_eq!(character("z", KeyCode::KeyY, SHORTCUT), undo, "the letter decides where the layout has one");
     }
 
     #[test]
