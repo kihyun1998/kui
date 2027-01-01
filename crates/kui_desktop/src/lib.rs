@@ -56,8 +56,7 @@ struct Runner {
     title: String,
     size: (f32, f32),
     proxy: Option<EventLoopProxy<Event>>,
-    window: Option<(Arc<Window>, Gpu)>,
-    access: Option<Access>,
+    window: Option<(Arc<Window>, Gpu, Access)>,
     pointer: (f32, f32),
     modifiers: ModifiersState,
     selecting: bool,
@@ -101,7 +100,6 @@ impl Runner {
             size,
             proxy: None,
             window: None,
-            access: None,
             pointer: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             selecting: false,
@@ -115,20 +113,20 @@ impl Runner {
 
     #[cfg(feature = "watch")]
     fn watch(&mut self, moment: Moment) {
-        if let (Some(watcher), Some((window, _))) = (&mut self.watcher, &self.window) {
+        if let (Some(watcher), Some((window, ..))) = (&mut self.watcher, &self.window) {
             watcher(moment, &mut self.ui, window);
         }
     }
 
     fn resize(&mut self) {
-        let Some((window, gpu)) = &mut self.window else { return };
+        let Some((window, gpu, _)) = &mut self.window else { return };
         let (size, scale) = (window.inner_size(), window.scale_factor() as f32);
         gpu.resize(size.width, size.height, scale);
         self.ui.resize(size.width as f32 / scale, size.height as f32 / scale, scale);
     }
 
     fn draw(&mut self) {
-        let Some((window, gpu)) = &mut self.window else { return };
+        let Some((window, gpu, access)) = &mut self.window else { return };
         let frame = self.ui.frame(self.start.elapsed().as_secs_f64());
         #[cfg(feature = "watch")]
         let quads = frame.quads.to_vec();
@@ -136,8 +134,7 @@ impl Runner {
         if !gpu.draw(&frame) {
             window.request_redraw();
         }
-        self.tell();
-        let Some((window, _)) = &self.window else { return };
+        access.tell(&mut self.ui, window.scale_factor() as f32);
         window.set_ime_allowed(self.ui.accepts_text());
         if let Some(r) = self.ui.caret_rect() {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
@@ -146,18 +143,12 @@ impl Runner {
         self.watch(Moment::Drawn(&quads));
     }
 
-    fn tell(&mut self) {
-        if let (Some(access), Some((window, _))) = (&mut self.access, &self.window) {
-            access.tell(&mut self.ui, window.scale_factor() as f32);
-        }
-    }
-
     /// Runs `change`, and drops what the input method still holds if that ended a composition.
     fn change<R>(&mut self, change: impl FnOnce(&mut Ui) -> R) -> R {
         let composing = self.ui.is_composing();
         let result = change(&mut self.ui);
         if composing && !self.ui.is_composing()
-            && let Some((window, _)) = &self.window
+            && let Some((window, ..)) = &self.window
         {
             keys::reset_input_method(window);
         }
@@ -229,9 +220,10 @@ impl ApplicationHandler<Event> for Runner {
         }
         let attributes = Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(self.size.0, self.size.1)).with_visible(false);
         let window = Arc::new(events.create_window(attributes).expect("a window"));
-        self.access = self.proxy.clone().map(|proxy| Access::new(events, &window, proxy));
+        let proxy = self.proxy.clone().expect("the proxy is set before the event loop runs");
+        let access = Access::new(events, &window, proxy);
         window.set_visible(true);
-        self.window = Some((window.clone(), Gpu::new(window)));
+        self.window = Some((window.clone(), Gpu::new(window), access));
         self.ui.restore_atlas();
         self.resize();
     }
@@ -243,16 +235,18 @@ impl ApplicationHandler<Event> for Runner {
             Event::Access(event) => match event.window_event {
                 accesskit_winit::WindowEvent::ActionRequested(request) => self.change(|ui| access::perform(request, ui)),
                 accesskit_winit::WindowEvent::InitialTreeRequested => {
-                    self.access.iter_mut().for_each(Access::forget);
-                    self.tell();
+                    if let Some((window, _, access)) = &mut self.window {
+                        access.forget();
+                        access.tell(&mut self.ui, window.scale_factor() as f32);
+                    }
                 }
-                accesskit_winit::WindowEvent::AccessibilityDeactivated => self.access.iter_mut().for_each(Access::forget),
+                accesskit_winit::WindowEvent::AccessibilityDeactivated => self.window.iter_mut().for_each(|(.., access)| access.forget()),
             },
         }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if let (Some(access), Some((window, _))) = (&mut self.access, &self.window) {
+        if let Some((window, _, access)) = &mut self.window {
             access.follow(window, &event);
         }
         let (x, y) = self.pointer;
@@ -270,7 +264,7 @@ impl ApplicationHandler<Event> for Runner {
                 self.ui.set_active(focused);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.window.as_ref().map_or(1.0, |(w, _)| w.scale_factor());
+                let scale = self.window.as_ref().map_or(1.0, |(w, ..)| w.scale_factor());
                 let at = position.to_logical::<f32>(scale);
                 self.pointer = (at.x, at.y);
                 self.ui.pointer_moved(at.x, at.y);
@@ -279,7 +273,7 @@ impl ApplicationHandler<Event> for Runner {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let scale = self.window.as_ref().map_or(1.0, |(w, _)| w.scale_factor());
+                let scale = self.window.as_ref().map_or(1.0, |(w, ..)| w.scale_factor());
                 match delta {
                     MouseScrollDelta::PixelDelta(by) => self.ui.scroll_by(x, y, -by.to_logical::<f32>(scale).y, false),
                     MouseScrollDelta::LineDelta(_, lines) => self.ui.scroll_by(x, y, -lines * WHEEL_LINE, true),
@@ -310,7 +304,7 @@ impl ApplicationHandler<Event> for Runner {
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         #[cfg(feature = "watch")]
         self.watch(Moment::Waiting);
-        let Some((window, _)) = &self.window else { return };
+        let Some((window, ..)) = &self.window else { return };
         if self.cursor != self.ui.cursor() {
             self.cursor = self.ui.cursor();
             window.set_cursor(match self.cursor {

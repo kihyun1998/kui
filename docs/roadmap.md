@@ -44,3 +44,22 @@ Scrolling the `list` example with 10,000 rows, 560 by 640 at 2x, on an Apple M2 
 |---|---|---|---|
 | Mac window, optimized build | 60.0 fps over 306 frames | 17.2 ms | 0.14 ms median, 0.20 ms at p99 |
 | Headless Chrome | 60.0 fps over 244 frames | under 20 ms | 0.62 ms average, all main-thread work |
+
+The work per frame was measured again on 2027-01-01 on the same M2: six commits in turn, three rounds each, with the checks of each commit.
+
+| Headless Chrome 159, average | `75c6293`, 2026-12-27 | `12b95e8`, 2027-01-01 |
+|---|---|---|
+| Idle machine | 1.81 to 2.37 ms | 2.16 to 2.36 ms |
+| Two busy threads beside it | 0.59 to 0.62 ms | 0.68 to 0.74 ms |
+
+On the same commit, the 0.62 ms above came back only beside the busy threads, and an idle machine gave up to four times as much. The likely reason, not measured itself, is that the processor runs slower when it has little to do. Compare two numbers from Chrome only if the machine was in the same state.
+
+kui alone on the Mac, 2,000 frames in a row:
+
+| Commits | Median |
+|---|---|
+| `75c6293`, `061cc17` | 0.14 ms |
+| `0cf0a64`, where views can animate | 0.16 to 0.17 ms |
+| `c5922be`, `360f45b`, `12b95e8` | 0.17 to 0.18 ms |
+
+The 99th percentile was between 0.20 and 0.27 ms once warm.

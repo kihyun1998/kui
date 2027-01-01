@@ -16,6 +16,7 @@ From issue #9:
 - Nothing is described before assistive technology asks. After that the whole screen is described after each frame, and sent only where it differs from what was sent last.
 - What a modal layer covers is left out. A tooltip is the description of its owner. An area that scrolls inside a menu or a dialog is no step of its own.
 - A request goes the way a person's does: a press gives the keyboard and then activates, and text and selection go through the same path as typing.
+- With a menu open, a press on something outside it only closes the menu, as a press with the mouse there does. The menu's own button is outside it, and a toast is not. Decided by the owner on 2027-01-01.
 
 Chosen while building it, on 2027-01-01:
 
@@ -24,13 +25,14 @@ Chosen while building it, on 2027-01-01:
 - The button of a toast is not live. AccessKit lets what is inside a live item inherit that, and would announce the button apart from the text.
 - A dialog is placed where it is drawn (`Semantics::surface`) and not over the whole window that it blocks (`Semantics::rect`), which the web needs.
 - A request for the first description is answered at once, from the last layout, and waits for no frame.
+- `Ui::press` and `Ui::dismiss_at` share the rule for what a press outside closes, so it holds for every layer that such a press dismisses and not only for a menu. `Ui::activate` does not have it: a key goes through there as well, and Enter on a button beside an open layer runs the button.
 
 ## Code
 
 - `crates/kui_core/src/ui.rs`: `Ui::semantics`, `Semantics`, `Role`
-- `crates/kui_core/src/ui/access.rs`: `Ui::input_text`, `Ui::set_text`, `Ui::select_text`, `Ui::scroll_into_view`
+- `crates/kui_core/src/ui/access.rs`: `Ui::press`, `Ui::input_text`, `Ui::set_text`, `Ui::select_text`, `Ui::scroll_into_view`
 - `crates/kui_desktop/src/access.rs`: `Access`, `describe`, `perform`
-- `crates/kui_desktop/src/lib.rs`: `Runner::tell`, `Event::Access`
+- `crates/kui_desktop/src/lib.rs`: `Runner::draw`, `Event::Access`
 - `checks/mac/src/voiceover.rs`, `checks/mac/src/reader.rs`: the check, which reads the window from inside the app
 
 ## Reference behaviour
@@ -63,5 +65,6 @@ Measured on an Apple M2 on 2027-01-01, in optimized builds: making the descripti
 - What AccessKit does not pass on is listed in the [roadmap](../roadmap.md).
 - Windows and Linux use the same connection and were never run. AccessKit can turn itself off and on again there. `Access::forget` then makes the next description a whole one, which AccessKit needs or it panics. A frame drawn after it is on again and before winit hands over that it was off still sends the short one.
 - Where words start in an input is not told. The macOS adapter does not read it; the others do.
-- With a menu open, a press through assistive technology on something outside runs it and leaves the menu open, and Tab does not close the menu afterwards. A press with the mouse only closes the menu. The browser goes the same way in code; it was not tried there.
+- With a menu open, moving only the focus to something outside leaves the menu open, and Tab does not close it afterwards. Whether that should close it is not decided.
+- In the browser, a click that comes without a pointer, as assistive technology can send it, still runs what is outside an open menu and leaves the menu open. Seen with a scripted click in headless Chrome on 2027-01-01. Enter on a button arrives there as the same kind of click, so `kui_activate` cannot tell the two apart.
 - What has scrolled out of a long menu or dialog is still found when assistive technology asks what is at a point over it. Telling AccessKit that the menu clips did not change that.

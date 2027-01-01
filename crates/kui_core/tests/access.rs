@@ -1,8 +1,12 @@
 mod screen;
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
-use kui_core::{Boundary, Cx, Edit, InputText, Role, Ui, column, component, dialog, input, item, list, menu, scroll, text};
+use kui_core::{Boundary, Cx, Edit, InputText, Role, Toasts, Ui, View, button, checkbox, column, component, dialog, input, item, list, menu, row, scroll, tabs, text, toast};
 use screen::*;
 
 const PADDING: f32 = 12.0;
@@ -187,4 +191,140 @@ fn a_dialog_or_a_menu_leaves_the_area_it_was_written_in_where_it_is() {
         film(&mut ui, &mut 1.0, RED);
         assert_eq!((find_role(&ui, Role::List).scroll.offset, find_role(&ui, role).id), (0.0, layer.id), "{role:?}");
     }
+}
+
+struct Sorting {
+    ui: Ui,
+    heard: Heard<&'static str>,
+    toasts: Toasts,
+}
+
+impl Sorting {
+    fn open(in_dialog: bool) -> Self {
+        let (heard, kept) = (Heard::default(), Rc::new(Cell::new(None)));
+        let (h, k) = (heard.clone(), kept.clone());
+        let says = move |what: &'static str| {
+            let h = h.clone();
+            move || h.borrow_mut().push(what)
+        };
+        let mut ui = screen(component(move |cx: &mut Cx| {
+            k.set(Some(cx.toasts()));
+            let (turned, chose) = (says("turned"), says("chose"));
+            let sort = menu("sort", [item("a").on_choose(says("a")), item("b").on_choose(says("b"))]);
+            let boxed = checkbox("box", false).on_change(move |_| turned());
+            let views = tabs("views", ["one", "two"], 0, |_| text("shown")).on_change(move |_| chose());
+            let after = button("after").tooltip("why").on_click(says("after"));
+            if in_dialog { dialog("Sort?", column((sort, after)).gap(130.0)).into_element() } else { column((row((sort, boxed, after)).gap(120.0), views)).gap(130.0).into_element() }
+        }));
+        click(&mut ui, "sort");
+        ui.take_focus_move();
+        assert!(role(&ui, Role::Menu).is_some());
+        Self { ui, heard, toasts: kept.get().unwrap() }
+    }
+
+    fn press(&mut self, label: &str) {
+        self.ui.press(find(&self.ui, label).id);
+        self.ui.frame(0.0);
+    }
+
+    fn press_with_the_mouse(&mut self, label: &str) {
+        let r = find(&self.ui, label).rect;
+        if !self.ui.dismiss_at(r.x + r.w / 2.0, r.y + r.h / 2.0) {
+            click(&mut self.ui, label);
+        }
+        self.ui.frame(0.0);
+    }
+
+    fn outcome(&mut self) -> (Vec<&'static str>, bool, Option<String>, Option<Option<u64>>) {
+        let focused = self.ui.focused().and_then(|id| self.ui.semantics().into_iter().find(|s| s.id == id)).map(|s| s.label);
+        let moved = self.ui.take_focus_move().map(|id| id.filter(|id| Some(*id) == self.ui.focused()).map(|_| 0));
+        (self.heard.take(), role(&self.ui, Role::Menu).is_some(), focused, moved)
+    }
+}
+
+#[test]
+fn a_press_outside_an_open_menu_only_closes_it_as_one_with_the_mouse_does() {
+    for label in ["after", "box", "two", "sort"] {
+        let (mut mouse, mut asked) = (Sorting::open(false), Sorting::open(false));
+        mouse.press_with_the_mouse(label);
+        asked.press(label);
+        let outcome = asked.outcome();
+        assert_eq!(outcome, (vec![], false, Some("sort".into()), Some(Some(0))), "{label}");
+        assert_eq!(outcome, mouse.outcome(), "{label}");
+    }
+}
+
+#[test]
+fn the_press_after_that_gives_the_keyboard_and_runs_once() {
+    for (label, runs) in [("after", "after"), ("box", "turned"), ("two", "chose")] {
+        let mut s = Sorting::open(false);
+        s.press(label);
+        s.press(label);
+        let (heard, open, focused, _) = s.outcome();
+        let keyboard = if label == "two" { "one" } else { label };
+        assert_eq!((heard, open, focused.as_deref()), (vec![runs], false, Some(keyboard)), "the app leaves the first tab chosen");
+    }
+    let mut s = Sorting::open(false);
+    s.press("sort");
+    s.press("sort");
+    assert!(s.outcome().1, "it opens again");
+}
+
+#[test]
+fn a_press_on_an_item_or_on_a_toast_runs_it_as_one_with_the_mouse_does() {
+    for (label, open) in [("b", false), ("undo", true)] {
+        let (mut mouse, mut asked) = (Sorting::open(false), Sorting::open(false));
+        for s in [&mut mouse, &mut asked] {
+            let heard = s.heard.clone();
+            s.toasts.show(toast("done").action("undo", move || heard.borrow_mut().push("undo")));
+            s.ui.frame(0.0);
+        }
+        mouse.press_with_the_mouse(label);
+        asked.press(label);
+        let (outcome, by_mouse) = (asked.outcome(), mouse.outcome());
+        assert_eq!((&outcome.0, outcome.1, &outcome.2), (&by_mouse.0, by_mouse.1, &by_mouse.2), "{label}");
+        assert_eq!((outcome.0, outcome.1), (vec![label], open));
+    }
+}
+
+#[test]
+fn a_press_beside_a_menu_in_a_dialog_closes_the_menu_and_not_the_dialog() {
+    let mut s = Sorting::open(true);
+    s.press("after");
+    assert_eq!((s.outcome().0, role(&s.ui, Role::Menu), role(&s.ui, Role::Modal).is_some()), (vec![], None, true));
+    s.press("after");
+    assert_eq!(s.outcome().0, ["after"]);
+}
+
+#[test]
+fn a_tooltip_does_not_take_the_press_that_closes_a_menu() {
+    let mut s = Sorting::open(false);
+    s.ui.set_focus(Some(find(&s.ui, "after").id), true);
+    s.ui.frame(0.0);
+    assert!(role(&s.ui, Role::Tooltip).is_some() && role(&s.ui, Role::Menu).is_some());
+    s.press("after");
+    assert_eq!((s.outcome().0, role(&s.ui, Role::Menu), role(&s.ui, Role::Tooltip)), (vec![], None, None));
+}
+
+#[test]
+fn a_press_on_what_is_gone_leaves_the_menu_open() {
+    let mut s = Sorting::open(false);
+    s.ui.press(u64::MAX);
+    s.ui.frame(0.0);
+    assert_eq!(s.outcome(), (vec![], true, Some("a".into()), None));
+}
+
+#[test]
+fn a_press_behind_a_dialog_that_only_its_buttons_close_does_nothing() {
+    let heard: Heard<&str> = Heard::default();
+    let h = heard.clone();
+    let mut ui = screen(component(move |_: &mut Cx| {
+        let h = h.clone();
+        column((button("behind").on_click(move || h.borrow_mut().push("behind")), dialog("Delete?", "It is gone then.").buttons(button("no"))))
+    }));
+    let (behind, no) = (find(&ui, "behind"), find(&ui, "no").id);
+    assert!(ui.dismiss_at(behind.rect.x + 2.0, behind.rect.y + 2.0), "one with the mouse is used up");
+    ui.press(behind.id);
+    ui.frame(0.0);
+    assert_eq!((heard.take(), ui.focused(), role(&ui, Role::Modal).is_some()), (vec![], Some(no), true));
 }

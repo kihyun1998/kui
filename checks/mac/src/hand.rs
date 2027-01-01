@@ -1,6 +1,6 @@
 use kui_core::{Rect, Role, Semantics, Ui};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSWindow, NSWindowOcclusionState};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowOcclusionState};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
 use objc2_foundation::{NSPoint, NSRect, NSString};
@@ -50,9 +50,10 @@ impl<'a> Hand<'a> {
         Self { ui, window, screen: ui.semantics() }
     }
 
-    pub fn view(&self) -> *mut AnyObject {
+    pub fn view(&self) -> &NSView {
         match self.window.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast(),
+            // SAFETY: winit hands out its own view, which is alive while `window` is.
+            Ok(RawWindowHandle::AppKit(handle)) => unsafe { handle.ns_view.cast().as_ref() },
             other => panic!("a Mac window has an AppKit view, not {other:?}"),
         }
     }

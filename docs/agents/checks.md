@@ -9,12 +9,12 @@
 | Mac controls | `cargo check-mac controls` | yes, for about 11 s | 11 s |
 | Mac animation | `cargo check-mac motion` | yes, for about 9 s | 9 s |
 | Mac overlays | `cargo check-mac overlays` | yes, for about 22 s | 22 s |
-| Mac accessibility | `cargo check-mac voiceover` | yes, for about 15 s | 15 s |
+| Mac accessibility | `cargo check-mac voiceover` | yes, for about 17 s | 17 s |
 | Mac frame rate | `cargo check-mac scroll` | yes, for about 6 s | 7 s |
 
 Each command prints a line per check and exits with 1 if one failed. The first `check-mac` build took 39 s on an Apple M2.
 
-- **Browser** needs Node 22 or later and Chrome. Set `CHROME` to its path outside macOS. It builds the examples itself and leaves screenshots in `target/checks/`; look at them when a change alters how something looks. Text is composed through Chrome's own input method interface. The `list` check also prints the frame rate of scrolling 10,000 rows.
+- **Browser** needs Node 22 or later and Chrome. Set `CHROME` to its path outside macOS. It builds the examples itself and leaves screenshots in `target/checks/`; look at them when a change alters how something looks. Text is composed through Chrome's own input method interface. The `list` check also prints the frame rate of scrolling 10,000 rows and the main thread's work per frame, which is three to four times as high on an idle machine as beside two busy threads with the same code, so compare it only with a number from a machine in the same state.
 - **Browser**, `controls`: reads the roles and states Chrome exposes, and compares the width of text in the hidden DOM with the canvas for two weights.
 - **Browser**, `motion`: reads pixels of the canvas on every frame, and turns reduced motion on in Chrome only.
 - **Browser**, `overlays`: reads the roles, names and states of a dialog, a menu, a tooltip and a toast, works each with clicks and keys, and counts the frames while they are open. It also makes the window too short for the dialog and scrolls that with the wheel and the keys. It waits for toasts to leave, which makes it the longest.

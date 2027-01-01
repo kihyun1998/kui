@@ -5,7 +5,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Content, INPUT_FONT, INPUT_PADDING, NodeId, Ui};
-use crate::edit::{Edit, Editor};
+use crate::edit::Edit;
 
 /// What an input holds, a character at a time. Positions are byte offsets.
 #[derive(Clone, PartialEq, Debug)]
@@ -28,6 +28,21 @@ pub struct Character {
 }
 
 impl Ui {
+    /// Does what a person's press on a view does, without a place on the screen: it gives the view the keyboard and [`activate`](Self::activate)s it.
+    ///
+    /// Where a press outside a menu or another layer dismisses that, as in [`dismiss_at`](Self::dismiss_at), it does nothing else.
+    pub fn press(&mut self, id: NodeId) {
+        if self.live(id).is_none() || self.toast_of(id).is_none() && self.dismiss_outside(|ui, layer| ui.is_inside(id, layer)) {
+            return;
+        }
+        self.set_focus(Some(id), true);
+        self.activate(id);
+    }
+
+    fn is_inside(&self, id: NodeId, layer: NodeId) -> bool {
+        std::iter::successors(Some(id), |id| self.nodes[id].parent).any(|id| id == layer)
+    }
+
     /// What an input holds and where each character of it is, as of the last frame. `None` for anything else.
     pub fn input_text(&mut self, id: NodeId) -> Option<InputText> {
         let node = self.nodes.get(&id)?;
@@ -51,7 +66,7 @@ impl Ui {
 
     /// Puts `text` in place of all that an input holds, as if it was typed. The platform must also reset its input method if that ended a composition.
     pub fn set_text(&mut self, id: NodeId, text: String) {
-        self.change_live(id, |e| {
+        self.change(id, |e| {
             e.apply(Edit::SelectAll);
             e.apply(Edit::Insert(text));
         });
@@ -59,17 +74,11 @@ impl Ui {
 
     /// Selects text of an input, from the end that stays put to the caret. A syllable being composed stays as it is, as in [`finish_composing`](Self::finish_composing).
     pub fn select_text(&mut self, id: NodeId, selection: Range<usize>) {
-        self.change_live(id, |e| {
+        self.change(id, |e| {
             e.finish_composing();
             e.move_to(selection.start, false);
             e.move_to(selection.end, true);
         });
-    }
-
-    fn change_live(&mut self, id: NodeId, change: impl FnOnce(&mut Editor)) {
-        if self.live(id).is_some() {
-            self.change(id, change);
-        }
     }
 
     /// Scrolls the areas around a view until it can be seen.

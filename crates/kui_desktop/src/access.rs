@@ -52,10 +52,7 @@ pub fn perform(ActionRequest { action, target_node: NodeId(id), data, .. }: Acti
         return;
     }
     match (action, data) {
-        (Action::Click, _) => {
-            ui.set_focus(Some(id), true);
-            ui.activate(id);
-        }
+        (Action::Click, _) => ui.press(id),
         (Action::Focus, _) => {
             ui.set_focus(Some(id), true);
             ui.scroll_into_view(id);
@@ -88,9 +85,9 @@ fn describe(ui: &mut Ui, scale: f32) -> TreeUpdate {
     window.set_children(inside.remove(&None).unwrap_or_default());
     let mut nodes = vec![(WINDOW, window)];
     for s in &all {
-        let around = successors(s.container, |id| by_id.get(id)?.container).filter_map(|id| by_id.get(&id));
-        let in_overlay = around.map(|s| s.role).any(|role| matches!(role, Role::Menu | Role::Modal));
-        let mut node = item(s, in_overlay);
+        let mut around = successors(s.container, |id| by_id.get(id)?.container).filter_map(|id| by_id.get(&id));
+        let is_no_step = s.role == Role::Scroll && around.any(|s| matches!(s.role, Role::Menu | Role::Modal));
+        let mut node = item(s, if is_no_step { Kind::GenericContainer } else { kind(s) });
         node.set_children(inside.remove(&Some(s.id)).unwrap_or_default());
         if let Some(held) = ui.input_text(s.id) {
             let (run, pieces) = (NodeId(s.id | TEXT), pieces(&held));
@@ -111,7 +108,7 @@ fn bounds(s: &Semantics) -> Rect {
     Rect { x0: x, y0: y, x1: x + w, y1: y + h }
 }
 
-fn kind(s: &Semantics, in_overlay: bool) -> Kind {
+fn kind(s: &Semantics) -> Kind {
     match s.role {
         Role::Text => Kind::Label,
         Role::Button => Kind::Button,
@@ -121,7 +118,6 @@ fn kind(s: &Semantics, in_overlay: bool) -> Kind {
         Role::TabList => Kind::TabList,
         Role::Tab => Kind::Tab,
         Role::TabPanel => Kind::TabPanel,
-        Role::Scroll if in_overlay => Kind::GenericContainer,
         Role::Scroll => Kind::ScrollView,
         Role::List => Kind::List,
         Role::Layer => Kind::Group,
@@ -134,8 +130,8 @@ fn kind(s: &Semantics, in_overlay: bool) -> Kind {
     }
 }
 
-fn item(s: &Semantics, in_overlay: bool) -> Node {
-    let mut node = Node::new(kind(s, in_overlay));
+fn item(s: &Semantics, kind: Kind) -> Node {
+    let mut node = Node::new(kind);
     node.set_bounds(bounds(s));
     node.add_action(Action::ScrollIntoView);
     match s.role {

@@ -1549,16 +1549,17 @@ impl Ui {
         if on_tooltip {
             return true;
         }
-        if self.toast_at(x, y).is_some() {
-            return false;
-        }
+        self.toast_at(x, y).is_none() && self.dismiss_outside(|ui, layer| ui.nodes[&layer].rect.contains(x, y))
+    }
+
+    fn dismiss_outside(&mut self, is_in: impl Fn(&Self, NodeId) -> bool) -> bool {
         for id in self.layers.iter().rev() {
-            let node = &self.nodes[id];
-            let Content::Layer(layer) = &node.content else { continue };
-            if node.rect.contains(x, y) {
+            let Content::Layer(layer) = &self.nodes[id].content else { continue };
+            if is_in(self, *id) {
                 return false;
             }
             if layer.on_dismiss.is_some() {
+                self.stale |= self.tooltip.dismiss();
                 return self.dismiss();
             }
             if layer.modal {
@@ -1884,6 +1885,9 @@ impl Ui {
     }
 
     fn change(&mut self, id: NodeId, change: impl FnOnce(&mut Editor)) {
+        if self.live(id).is_none() {
+            return;
+        }
         let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.nodes.get_mut(&id) else { return };
         let before = editor.text.clone();
         change(editor);

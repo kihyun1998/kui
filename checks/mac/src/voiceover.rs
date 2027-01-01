@@ -146,7 +146,26 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     then(SETTLE, Box::new(|h, s| {
         let t = Told::new(h);
         s.ok("the focus follows an arrow key", t.focus_is(h, ITEM, "오래된순"));
-        t.item(ITEM, "이름순").press();
+        t.item(BUTTON, "저장").press();
+    }));
+    then(LONG, Box::new(|h, s| {
+        let t = Told::new(h);
+        s.ok("a press outside the menu only closes it", !t.has(MENU) && t.says("저장한 횟수: 0, 남은 이슈: 3") && t.says("고른 순서: 최신순"));
+        s.ok("and the focus goes back to its button", t.focus_is(h, BUTTON, "정렬"));
+        t.item(BUTTON, "정렬").press();
+    }));
+    then(LONG, Box::new(|h, s| {
+        let t = Told::new(h);
+        s.ok("a press opens it again", t.has(MENU) && t.focus_is(h, ITEM, "최신순"));
+        t.item(BUTTON, "정렬").press();
+    }));
+    then(LONG, Box::new(|h, s| {
+        let t = Told::new(h);
+        s.ok("a press on its own button closes it as well", !t.has(MENU) && t.focus_is(h, BUTTON, "정렬"));
+        t.item(BUTTON, "정렬").press();
+    }));
+    then(LONG, Box::new(|h, _| {
+        Told::new(h).item(ITEM, "이름순").press();
     }));
     then(LONG, Box::new(|h, s| {
         let t = Told::new(h);

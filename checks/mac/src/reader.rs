@@ -1,13 +1,9 @@
 //! Reads and uses a window through the accessibility interface of macOS, from inside the app.
 
 use kui_core::Rect;
-use objc2::{
-    msg_send,
-    rc::Retained,
-    runtime::{AnyObject, Bool, Sel},
-    sel,
-};
-use objc2_foundation::{NSArray, NSNumber, NSRange, NSRect, NSString};
+use objc2::{msg_send, rc::Retained, runtime::Sel, sel};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityElement};
+use objc2_foundation::{NSArray, NSNumber, NSRange, NSString};
 
 use crate::hand::Hand;
 
@@ -21,7 +17,7 @@ pub enum Value {
 }
 
 pub struct Item {
-    object: Retained<AnyObject>,
+    object: Retained<NSAccessibilityElement>,
     pub kind: String,
     pub name: String,
     pub value: Value,
@@ -35,37 +31,28 @@ fn string(text: Option<Retained<NSString>>) -> String {
     text.map(|t| t.to_string()).unwrap_or_default()
 }
 
-fn children(object: &AnyObject) -> Vec<Retained<AnyObject>> {
-    // SAFETY: everything macOS hands out as an accessibility element answers this, on the main thread.
-    let children: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![object, accessibilityChildren] };
-    children.map(|c| c.to_vec()).unwrap_or_default()
+fn elements(children: Option<Retained<NSArray>>) -> Vec<Retained<NSAccessibilityElement>> {
+    let children = children.map(|c| c.to_vec()).unwrap_or_default();
+    children.into_iter().map(|c| c.downcast().expect("AccessKit's items are accessibility elements")).collect()
 }
 
 pub fn read(h: &Hand) -> Vec<Item> {
     let mut items = Vec::new();
-    // SAFETY: the view is alive while the window is.
-    let view = unsafe { &*h.view() };
-    children(view).into_iter().for_each(|c| add(h, c, None, &mut items));
+    elements(h.view().accessibilityChildren()).into_iter().for_each(|c| add(h, c, None, &mut items));
     items
 }
 
-fn add(h: &Hand, object: Retained<AnyObject>, parent: Option<usize>, items: &mut Vec<Item>) {
-    let inside = children(&object);
-    // SAFETY: as in `children`. The types are those of the NSAccessibility protocol.
-    let item = unsafe {
-        let (role, subrole): (Option<Retained<NSString>>, Option<Retained<NSString>>) = (msg_send![&object, accessibilityRole], msg_send![&object, accessibilitySubrole]);
-        let (title, help): (Option<Retained<NSString>>, Option<Retained<NSString>>) = (msg_send![&object, accessibilityTitle], msg_send![&object, accessibilityHelp]);
-        let value: Option<Retained<AnyObject>> = msg_send![&object, accessibilityValue];
-        let focused: Bool = msg_send![&object, isAccessibilityFocused];
-        let frame: NSRect = msg_send![&object, accessibilityFrame];
-        let value = value.map_or(Value::None, |v| match (v.downcast_ref::<NSString>(), v.downcast_ref::<NSNumber>()) {
-            (Some(text), _) => Value::Text(text.to_string()),
-            (_, Some(number)) => Value::Is(number.as_bool()),
-            _ => Value::None,
-        });
-        let kind = [string(role), string(subrole)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
-        Item { kind, name: string(title), value, help: string(help), focused: focused.as_bool(), place: h.in_window(frame), parent, object }
-    };
+fn add(h: &Hand, object: Retained<NSAccessibilityElement>, parent: Option<usize>, items: &mut Vec<Item>) {
+    let inside = elements(object.accessibilityChildren());
+    let value = object.accessibilityValue().map_or(Value::None, |v| match (v.downcast_ref::<NSString>(), v.downcast_ref::<NSNumber>()) {
+        (Some(text), _) => Value::Text(text.to_string()),
+        (_, Some(number)) => Value::Is(number.as_bool()),
+        _ => Value::None,
+    });
+    let kind = [object.accessibilityRole(), object.accessibilitySubrole()].map(string).into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+    let (name, help) = (string(object.accessibilityTitle()), string(object.accessibilityHelp()));
+    let (focused, place) = (object.isAccessibilityFocused(), h.in_window(object.accessibilityFrame()));
+    let item = Item { kind, name, value, help, focused, place, parent, object };
     items.push(item);
     let at = items.len() - 1;
     inside.into_iter().for_each(|c| add(h, c, Some(at), items));
@@ -73,14 +60,12 @@ fn add(h: &Hand, object: Retained<AnyObject>, parent: Option<usize>, items: &mut
 
 impl Item {
     fn allows(&self, selector: Sel) -> bool {
-        // SAFETY: as in `children`.
-        let allowed: Bool = unsafe { msg_send![&self.object, isAccessibilitySelectorAllowed: selector] };
-        allowed.as_bool()
+        // SAFETY: each selector passed here is one of the NSAccessibility protocol.
+        unsafe { self.object.isAccessibilitySelectorAllowed(selector) }
     }
 
     pub fn press(&self) -> bool {
-        // SAFETY: as in `children`.
-        self.allows(sel!(accessibilityPerformPress)) && unsafe { msg_send![&self.object, accessibilityPerformPress] }
+        self.allows(sel!(accessibilityPerformPress)) && self.object.accessibilityPerformPress()
     }
 
     pub fn takes_keyboard(&self) -> bool {
@@ -88,53 +73,42 @@ impl Item {
     }
 
     pub fn focus(&self) {
-        // SAFETY: as in `children`.
-        unsafe { msg_send![&self.object, setAccessibilityFocused: Bool::YES] }
+        self.object.setAccessibilityFocused(true);
     }
 
     pub fn set_text(&self, text: &str) {
-        // SAFETY: as in `children`.
-        unsafe { msg_send![&self.object, setAccessibilityValue: &*NSString::from_str(text)] }
+        // SAFETY: the value of a text field is a string.
+        unsafe { self.object.setAccessibilityValue(Some(&NSString::from_str(text))) }
     }
 
     /// Selects by UTF-16 units, as macOS counts.
     pub fn select(&self, start: usize, length: usize) {
-        // SAFETY: as in `children`.
-        unsafe { msg_send![&self.object, setAccessibilitySelectedTextRange: NSRange::new(start, length)] }
+        self.object.setAccessibilitySelectedTextRange(NSRange::new(start, length));
     }
 
     pub fn selected(&self) -> String {
-        // SAFETY: as in `children`.
-        string(unsafe { msg_send![&self.object, accessibilitySelectedText] })
+        string(self.object.accessibilitySelectedText())
     }
 
     pub fn character(&self, h: &Hand, index: isize) -> (String, Rect) {
-        // SAFETY: as in `children`.
-        unsafe {
-            let range: NSRange = msg_send![&self.object, accessibilityRangeForIndex: index];
-            let frame: NSRect = msg_send![&self.object, accessibilityFrameForRange: range];
-            (string(msg_send![&self.object, accessibilityStringForRange: range]), h.in_window(frame))
-        }
+        let range = self.object.accessibilityRangeForIndex(index);
+        (string(self.object.accessibilityStringForRange(range)), h.in_window(self.object.accessibilityFrameForRange(range)))
     }
 
     pub fn length(&self) -> isize {
-        // SAFETY: as in `children`.
-        unsafe { msg_send![&self.object, accessibilityNumberOfCharacters] }
+        self.object.accessibilityNumberOfCharacters()
     }
 
     pub fn placeholder(&self) -> String {
-        // SAFETY: as in `children`.
-        string(unsafe { msg_send![&self.object, accessibilityPlaceholderValue] })
+        string(self.object.accessibilityPlaceholderValue())
     }
 
     pub fn is_modal(&self) -> bool {
-        // SAFETY: as in `children`.
-        let modal: Bool = unsafe { msg_send![&self.object, isAccessibilityModal] };
-        modal.as_bool()
+        self.object.isAccessibilityModal()
     }
 
     pub fn scroll_into_view(&self) {
-        // SAFETY: as in `children`. This action has no method of its own.
+        // SAFETY: the method takes one string. Its typed form is marked as deprecated, and macOS has no other for this action.
         unsafe { msg_send![&self.object, accessibilityPerformAction: &*NSString::from_str(TO_VISIBLE)] }
     }
 }
