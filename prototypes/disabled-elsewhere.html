@@ -1,0 +1,107 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Disabled and read-only controls of other frameworks beside the kui variants of disabled.html.
+     Colours were read from each project's source on 2027-01-01; macOS was measured. Shapes, sizes and font are kui's, so that only the colours differ. -->
+<html lang="ko" data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>비활성 상태 비교</title>
+<style>
+@font-face{font-family:P;src:url(assets/PretendardVariable.woff2);font-weight:45 920}
+*{box-sizing:border-box;margin:0}body{font:400 14px/1.5 P,sans-serif;letter-spacing:-.012em;word-break:keep-all;background:#f1f1f2;color:#141414;padding:36px 32px 110px;-webkit-font-smoothing:antialiased}
+[data-theme=dark] body{background:#000;color:#f0f0f0}
+main{max-width:1320px;margin:auto}h1{font-size:20px;font-weight:650}h2{font-size:16px;font-weight:600;margin:34px 0 2px}.lead{font-size:13px;opacity:.68;max-width:78ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:14px}
+.tile{border-radius:18px;padding:18px 20px 16px;box-shadow:0 0 0 1px #8883;display:flex;flex-direction:column;gap:12px;min-width:0}
+.tile h3{font-size:14.5px;font-weight:600}.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;align-items:center}.cap{font-size:11.5px;opacity:.62}
+.b{display:inline-block;height:34px;line-height:32px;padding:0 14px;border-radius:11px;border:1px solid;font-weight:500;justify-self:start}
+.c,.s{display:flex;align-items:center;gap:9px;font-weight:500}.c i{width:17px;height:17px;border-radius:5.2px;border:1.25px solid;display:grid;place-items:center;flex:none}
+.c svg{width:11px;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}.pair{display:flex;gap:10px}
+.t{width:40px;height:23px;border-radius:12px;border:1.25px solid;position:relative;flex:none}.t b{position:absolute;top:1.75px;left:1.75px;width:17px;height:17px;border-radius:9px}.t.on b{left:18.75px}
+.f{height:36px;line-height:36px;padding:0 11px;border-radius:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ro{border-top:1px solid #8883;padding-top:11px;display:grid;gap:6px}.none{font-size:12.5px;opacity:.6}.why{font-size:12px;opacity:.68;margin-top:auto}
+.bar{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);display:flex;gap:4px;padding:5px;border-radius:16px;background:#141414;box-shadow:0 10px 30px #0004,0 0 0 1px #fff2}
+.bar button,.bar a{font:500 14px P;color:#fffb;background:none;border:0;padding:8px 15px;border-radius:11px;cursor:pointer;text-decoration:none}.bar [aria-pressed=true]{background:#fff;color:#141414}
+:focus-visible{outline:2px solid #2b6df0;outline-offset:2px}
+</style>
+<main><h1>비활성 상태, 다른 프레임워크와 비교</h1><p class="lead">왼쪽이 평소, 오른쪽이 비활성입니다. 색은 각 프로젝트의 소스에서 읽었고 macOS만 이 Mac에서 쟀습니다. 모양과 글꼴은 모두 kui 것으로 맞춰 색만 비교됩니다. 왼쪽 '평소' 색 몇 개(스위치와 체크박스의 테두리, 손잡이 등)와 macOS 입력창 테두리는 값을 찾지 못해 비슷하게 채웠습니다.</p><div id="out"></div></main>
+<div class="bar"><button data-t="light">밝게</button><button data-t="dark">어둡게</button><a href="disabled.html">kui 시제품 써 보기</a></div>
+<script>
+const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const mix = (a, p, b) => '#' + rgb(a).map((v, i) => Math.round(v * p + rgb(b)[i] * (1 - p)).toString(16).padStart(2, '0')).join('');
+// Each value is "fill ink border"; "-" draws nothing, and a border that starts with "_" is a line at the bottom only.
+// main, sec, bad, in: a control. on, off: a checkbox (fill, tick, border). son, soff: a switch (track, knob, border). lab: the label. op: opacity of the whole control.
+const kuiOn = (d) => d
+  ? { pg: '#161617', tx: '#f0f0f0', main: '#f0f0f0 #0c0c0d -', sec: '#1c1c1e #f0f0f0 -', bad: '#c42b2b #ffffff -', on: '#2b6df0 #ffffff #2b6df0', off: '#161617 - #767676', son: '#2b6df0 #ffffff #2b6df0', soff: '#29292b #ffffff #767676', in: '#161617 #f0f0f0 #333336' }
+  : { pg: '#ffffff', tx: '#141414', main: '#141414 #ffffff -', sec: '#f3f3f3 #141414 -', bad: '#c42b2b #ffffff -', on: '#1560ea #ffffff #1560ea', off: '#ffffff - #868686', son: '#1560ea #ffffff #1560ea', soff: '#e8e8e8 #ffffff #868686', in: '#ffffff #141414 #dedede' };
+const kui = (v) => (d) => {
+  const e = kuiOn(d), s = e.pg, m = d ? '#929292' : '#707070', hair = d ? '#29292b' : '#e8e8e8', line = d ? '#333336' : '#dedede', line2 = d ? '#4c4c50' : '#c4c4c4', well = d ? '#1c1c1e' : '#f3f3f3', acc = d ? '#2b6df0' : '#1560ea', ctl = d ? '#767676' : '#868686', bg = d ? '#0c0c0d' : '#ffffff';
+  const t = mix(e.tx, .6, s), a = mix(acc, .48, s), g = mix(e.tx, .09, s), g2 = mix(e.tx, .36, s), o = mix(ctl, .45, s), k = mix('#ffffff', .82, s);
+  return [e, {
+    A: { main: `${mix(e.tx, .46, s)} ${bg} -`, sec: `${mix(well, .7, s)} ${t} -`, bad: `${mix('#c42b2b', .46, s)} #ffffff -`, on: `${a} #ffffff ${a}`, off: `${s} - ${o}`, son: `${a} ${k} ${a}`, soff: `${mix(hair, .55, s)} ${k} ${o}`, lab: t, in: `${s} ${t} ${mix(line, .6, s)}`, ro: `${well} ${e.tx} -` },
+    B: { main: `- ${m} ${line}`, sec: `- ${m} ${hair}`, bad: `- ${mix('#c42b2b', .62, m)} ${line}`, on: `- ${m} ${line2}`, off: `- - ${line2}`, son: `- ${line2} ${line2}`, soff: `- ${line2} ${line2}`, lab: m, in: `- ${m} ${hair}`, ro: `- ${e.tx} _${line}` },
+    C: { main: `${g} ${m} -`, sec: `${well} ${m} -`, bad: `${g} ${m} -`, on: `${g2} ${s} ${g2}`, off: `${g} - ${g}`, son: `${g2} ${s} ${g2}`, soff: `${g} ${s} ${g}`, lab: m, in: `${well} ${m} -`, ro: `- ${e.tx} -` },
+    D: { main: `${g} ${m} ${line}`, sec: `${well} ${m} ${line}`, bad: `${g} ${m} ${line}`, on: `${g2} ${s} ${g2}`, off: `${g} - ${line2}`, son: `${g2} ${s} ${g2}`, soff: `${g} ${s} ${line2}`, lab: m, in: `${well} ${m} ${hair}`, ro: `- ${e.tx} _${line}` },
+  }[v]];
+};
+const two = (l, d) => (dark) => dark ? d : l;
+const fade = (op, e, extra = {}) => { const f = { op, lab: e.tx, labOp: op }; for (const k of ['main', 'sec', 'bad', 'on', 'off', 'son', 'soff', 'in']) f[k] = e[k]; return [e, { ...f, ...extra }]; };
+const all = (v) => ({ main: v, sec: v, bad: v });
+
+const sets = [
+['kui 시안', '앞에서 보신 세 가지와 추천안입니다.', [
+  ['A 흐리게', '원래 색을 옅게', kui('A')], ['B 평평하게', '채움을 없애고 테두리만', kui('B')], ['C 회색으로', '색을 빼고 회색으로', kui('C')], ['D 추천안', 'C에 얇은 테두리, 읽기 전용은 밑줄', kui('D')]]],
+['회색으로 바꾸는 쪽', '파랑과 빨강을 빼고 회색 바탕에 회색 글자를 둡니다. kui의 C와 같은 방식입니다.', [
+  ['Vercel Geist', '세 버튼이 모두 같아지고 얇은 테두리가 남습니다', two(
+    [{ pg: '#ffffff', tx: '#171717', main: '#171717 #ffffff -', sec: '#ffffff #171717 #ebebeb', bad: '#da2f35 #f5f5f5 -', on: '#171717 #ffffff #171717', off: '#ffffff - #8f8f8f', son: '#0070f3 #ffffff -', soff: '#ebebeb #ffffff -', in: '#ffffff #000000 #00000014' }, { ...all('#f2f2f2 #8f8f8f #ebebeb'), on: '#a8a8a8 #ffffff #a8a8a8', off: '#f2f2f2 - #c9c9c9', son: '#c9c9c9 #f2f2f2 -', soff: '#ebebeb #fafafa -', lab: '#c9c9c9', in: '#f2f2f2 #999999 #00000014' }],
+    [{ pg: '#0a0a0a', tx: '#ededed', main: '#ededed #0a0a0a -', sec: '#0a0a0a #ededed #2e2e2e', bad: '#da2f35 #f5f5f5 -', on: '#ededed #0a0a0a #ededed', off: '#0a0a0a - #8f8f8f', son: '#0070f3 #ffffff -', soff: '#2e2e2e #ffffff -', in: '#0a0a0a #ffffff #ffffff24' }, { ...all('#1a1a1a #8f8f8f #2e2e2e'), on: '#878787 #000000 #878787', off: '#1a1a1a - #454545', son: '#2e2e2e #878787 -', soff: '#1f1f1f #454545 -', lab: '#454545', in: '#1a1a1a #444444 #ffffff24' }])],
+  ['Microsoft WinUI 3', '윈도우 앱. 켜진 것은 진한 회색, 꺼진 것은 테두리만', two(
+    [{ pg: '#f3f3f3', tx: '#000000e4', main: '#005fb8 #ffffff -', sec: '#ffffffb3 #000000e4 #0000000f', on: '#005fb8 #ffffff #005fb8', off: '- - #00000072', son: '#005fb8 #ffffff -', soff: '- #0000009e #00000072', in: '#ffffffb3 #000000e4 _#00000072' }, { main: '#00000037 #ffffff -', sec: '#f9f9f94d #0000005c #0000000f', on: '#00000037 #ffffff -', off: '- - #00000037', son: '#00000037 #ffffff -', soff: '- #0000005c #00000037', lab: '#0000005c', in: '#f9f9f94d #0101015c #0000000f' }],
+    [{ pg: '#202020', tx: '#ffffff', main: '#60cdff #000000 -', sec: '#ffffff0f #ffffff #ffffff12', on: '#60cdff #000000 #60cdff', off: '- - #ffffff8b', son: '#60cdff #000000 -', soff: '- #ffffffc5 #ffffff8b', in: '#ffffff0f #ffffff _#ffffff8b' }, { main: '#ffffff28 #ffffff87 -', sec: '#ffffff0b #ffffff5d #ffffff12', on: '#ffffff28 #ffffff87 -', off: '- - #ffffff28', son: '#ffffff28 #ffffff87 -', soff: '- #ffffff5d #ffffff28', lab: '#ffffff5d', in: '#ffffff0b #fefefe5d #ffffff12' }])],
+  ['Google Material 3', '글자색을 12%로 깔고 글자는 38%', two(
+    [{ pg: '#fef7ff', tx: '#1d1b20', main: '#6750a4 #ffffff -', sec: '- #6750a4 #79747e', on: '#6750a4 #ffffff #6750a4', off: '- - #49454f', son: '#6750a4 #ffffff -', soff: '#e6e0e9 #79747e #79747e', in: '- #1d1b20 #79747e' }, { main: '#1d1b201f #1d1b2061 -', sec: '- #1d1b2061 #1d1b201f', on: '#1d1b2061 #fef7ff -', off: '- - #1d1b2061', son: '#1d1b201f #fef7ff -', soff: '#e6e0e91f #1d1b2061 #1d1b201f', in: '- #1d1b2061 #1d1b201f' }],
+    [{ pg: '#141218', tx: '#e6e0e9', main: '#d0bcff #381e72 -', sec: '- #d0bcff #938f99', on: '#d0bcff #381e72 #d0bcff', off: '- - #cac4d0', son: '#d0bcff #381e72 -', soff: '#36343b #938f99 #938f99', in: '- #e6e0e9 #938f99' }, { main: '#e6e0e91f #e6e0e961 -', sec: '- #e6e0e961 #e6e0e91f', on: '#e6e0e961 #141218 -', off: '- - #e6e0e961', son: '#e6e0e91f #141218 -', soff: '#36343b1f #e6e0e961 #e6e0e91f', in: '- #e6e0e961 #e6e0e91f' }])],
+  ['IBM Carbon', '가장 진한 회색. 읽기 전용을 따로 정해 둔 곳', two(
+    [{ pg: '#ffffff', tx: '#161616', main: '#0f62fe #ffffff -', sec: '#393939 #ffffff -', bad: '#da1e28 #ffffff -', on: '#161616 #ffffff #161616', off: '- - #161616', son: '#24a148 #ffffff -', soff: '#8d8d8d #ffffff -', in: '#f4f4f4 #161616 _#8d8d8d' }, { ...all('#c6c6c6 #8d8d8d -'), on: '#16161640 #ffffff -', off: '- - #16161640', son: '#c6c6c6 #8d8d8d -', soff: '#c6c6c6 #8d8d8d -', lab: '#16161640', in: '#f4f4f4 #16161640 _#8d8d8d', ro: '- #161616 _#e0e0e0' }],
+    [{ pg: '#161616', tx: '#f4f4f4', main: '#0f62fe #ffffff -', sec: '#6f6f6f #ffffff -', bad: '#da1e28 #ffffff -', on: '#f4f4f4 #161616 #f4f4f4', off: '- - #f4f4f4', son: '#42be65 #ffffff -', soff: '#6f6f6f #ffffff -', in: '#262626 #f4f4f4 _#6f6f6f' }, { ...all('#8d8d8d4d #ffffff40 -'), on: '#f4f4f440 #161616 -', off: '- - #f4f4f440', son: '#8d8d8d4d #ffffff40 -', soff: '#8d8d8d4d #ffffff40 -', lab: '#f4f4f440', in: '#262626 #f4f4f440 _#6f6f6f', ro: '- #f4f4f4 _#393939' }])],
+  ['Atlassian', '아주 옅은 회색. 켜짐과 꺼짐은 체크 표시와 손잡이로만', two(
+    [{ pg: '#ffffff', tx: '#292a2e', main: '#1868db #ffffff -', sec: '- #505258 #0b120e24', bad: '#c9372c #ffffff -', on: '#1868db #ffffff #1868db', off: '#ffffff - #8c8f97', son: '#5b7f24 #ffffff -', soff: '#292a2e #ffffff -', in: '#ffffff #292a2e #8c8f97' }, { main: '#0515240f #080f214a -', sec: '- #080f214a #0515240f', bad: '#0515240f #080f214a -', on: '#0515240f #080f214a -', off: '#0515240f - -', son: '#0515240f #ffffff -', soff: '#0515240f #ffffff -', lab: '#080f214a', in: '#0515240f #080f214a -' }],
+    [{ pg: '#1f1f21', tx: '#cecfd2', main: '#669df1 #1f1f21 -', sec: '- #a9abaf #e3e4f21f', bad: '#f87168 #1f1f21 -', on: '#669df1 #1f1f21 #669df1', off: '#242528 - #7e8188', son: '#94c748 #1f1f21 -', soff: '#cecfd2 #1f1f21 -', in: '#242528 #cecfd2 #7e8188' }, { main: '#e3e4f21f #e5e9f640 -', sec: '- #e5e9f640 #ceced912', bad: '#e3e4f21f #e5e9f640 -', on: '#e3e4f21f #e5e9f640 -', off: '#e3e4f21f - -', son: '#e3e4f21f #1f1f21 -', soff: '#e3e4f21f #1f1f21 -', lab: '#e5e9f640', in: '#e3e4f21f #e5e9f640 -' }])]]],
+['흐리게 하는 쪽', '원래 색을 남기고 절반쯤 투명하게 합니다. kui의 A와 같은 방식입니다.', [
+  ['uiarc', '보조와 위험 버튼은 모양을 두고 글자만 흐리게', two(
+    fade(.5, { pg: '#fcfcfc', tx: '#171717', main: '#0f67e0 #ffffff -', sec: '#ffffff #171717 #f3f3f3', bad: '#ffffff #cd1526 #f3f3f3', on: '#0f67e0 #ffffff #0f67e0', off: '#ffffff - #d9d9d9', son: '#0f67e0 #ffffff -', soff: '#e1e1e1 #ffffff -', in: '#ffffff #171717 #d9d9d9' }, { sec: '#f6f6f6 #696969 #f3f3f3', bad: '#f6f6f6 #e98b84 #f3f3f3', solid: ['sec', 'bad'], in: '#f6f6f6 #171717 #d9d9d9', labOp: 1 }),
+    fade(.5, { pg: '#0e0e0f', tx: '#ebebeb', main: '#297cef #ffffff -', sec: '#151516 #ebebeb #1f1f20', bad: '#151516 #ff6e6e #1f1f20', on: '#297cef #ffffff #297cef', off: '#151516 - #353536', son: '#297cef #ffffff -', soff: '#303030 #f5f5f5 -', in: '#151516 #ebebeb #353536' }, { sec: '#1e1e1f #959595 #1f1f20', bad: '#1e1e1f #944b49 #1f1f20', solid: ['sec', 'bad'], in: '#1e1e1f #ebebeb #353536', labOp: 1 }))],
+  ['shadcn/ui', '모든 것을 똑같이 50%', two(
+    fade(.5, { pg: '#ffffff', tx: '#0a0a0a', main: '#171717 #fafafa -', sec: '#ffffff #0a0a0a #e5e5e5', bad: '#e7000b1a #e7000b -', on: '#171717 #fafafa #171717', off: '- - #e5e5e5', son: '#171717 #ffffff -', soff: '#e5e5e5 #ffffff -', in: '- #0a0a0a #e5e5e5' }, { in: '#e5e5e580 #0a0a0a #e5e5e5' }),
+    fade(.5, { pg: '#0a0a0a', tx: '#fafafa', main: '#e5e5e5 #171717 -', sec: '#ffffff0b #fafafa #ffffff26', bad: '#ff646733 #ff6467 -', on: '#e5e5e5 #171717 #e5e5e5', off: '- - #ffffff26', son: '#e5e5e5 #171717 -', soff: '#ffffff1f #fafafa -', in: '#ffffff0b #fafafa #ffffff26' }, { in: '#ffffff1f #fafafa #ffffff26' }))],
+  ['GNOME libadwaita', '리눅스 앱. 모든 것을 똑같이 50%', two(
+    fade(.5, { pg: '#fafafb', tx: '#000006cc', main: '#3584e4 #ffffff -', sec: '#00000614 #000006cc -', bad: '#c3000026 #c30000 -', on: '#3584e4 #ffffff -', off: '- - #0000061f', son: '#3584e4 #ffffff -', soff: '#0000061f #ffffff -', in: '#00000614 #000006cc -' }),
+    fade(.5, { pg: '#222226', tx: '#ffffff', main: '#3584e4 #ffffff -', sec: '#ffffff1a #ffffff -', bad: '#ff938c26 #ff938c -', on: '#3584e4 #ffffff -', off: '- - #ffffff26', son: '#3584e4 #ffffff -', soff: '#ffffff26 #d2d2d2 -', in: '#ffffff1a #ffffff -' }))]]],
+['섞어 쓰는 쪽', '부품마다 다르게 합니다.', [
+  ['GitHub Primer', '주 버튼은 색을 옅게, 나머지는 회색', two(
+    [{ pg: '#ffffff', tx: '#25292e', main: '#1f883d #ffffff #1f232826', sec: '#f6f8fa #25292e #d1d9e0', bad: '#f6f8fa #d1242f #d1d9e0', on: '#0969da #ffffff #0969da', off: '#ffffff - #818b98', son: '#0969da #ffffff -', soff: '#e6eaef #ffffff #818b98', in: '#ffffff #25292e #d1d9e0' }, { main: '#95d8a6 #ffffffcc #95d8a6', sec: '#eff2f5 #818b98 #818b981a', bad: '#eff2f5 #d1242f80 #818b981a', on: '#818b98 #ffffff #818b98', off: '#eff2f5 - #818b981a', son: '#818b98 #eff2f5 -', soff: '#818b98 #eff2f5 -', lab: '#818b98', in: '#eff2f5 #818b98 #818b981a' }],
+    [{ pg: '#0d1117', tx: '#f0f6fc', main: '#238636 #ffffff #ffffff26', sec: '#212830 #f0f6fc #3d444d', bad: '#212830 #fa5e55 #3d444d', on: '#1f6feb #ffffff #1f6feb', off: '#0d1117 - #656c76', son: '#1f6feb #ffffff -', soff: '#010409 #656c76 #656c76', in: '#0d1117 #f0f6fc #3d444d' }, { main: '#105823 #ffffff66 #105823', sec: '#212830 #656c76 #656c761a', bad: '#212830 #f8514980 #656c761a', on: '#656c76 #010409 #656c76', off: '#212830 - #656c761a', son: '#656c76 #212830 -', soff: '#656c76 #212830 -', lab: '#656c76', in: '#212830 #656c76 #656c761a' }])],
+  ['Apple macOS', '버튼과 체크박스는 회색, 켜진 스위치는 파랑을 옅게', two(
+    [{ pg: '#ffffff', tx: '#000000d9', main: '#017aff #ffffff -', sec: '#00000014 #000000d9 -', bad: '#00000014 #000000d9 -', on: '#0078fb #ffffff -', off: '#0000001a - -', son: '#0078fb #ffffff -', soff: '#0000001a #ffffff -', in: '#ffffff #000000d9 #8883' }, { ...all('#0000000a #00000047 -'), on: '#00000012 #0000004d -', off: '#0000000d - -', son: '#0076f5b5 #ffffff -', soff: '#0000000d #ffffff -', lab: '#00000040', in: '#ffffff #00000040 #8883', same: 1 }],
+    [{ pg: '#1e1e1e', tx: '#ffffffd9', main: '#017aff #ffffff -', sec: '#ffffff14 #ffffffd9 -', bad: '#ffffff14 #ffffffd9 -', on: '#0e7eff #ffffff -', off: '#ffffff1a - -', son: '#0e7eff #ffffff -', soff: '#ffffff1a #ffffff -', in: '#161616 #ffffffd9 #8883' }, { ...all('#ffffff0a #ffffff47 -'), on: '#ffffff12 #ffffff4d -', off: '#ffffff0d - -', son: '#1681ffb5 #ffffff -', soff: '#ffffff0d #ffffff -', lab: '#ffffff40', in: '#161616 #ffffff40 #8883', same: 1 }])]]]];
+
+const part = (v) => v.split(' ').map((x) => x === '-' ? 'transparent' : x);
+const box = (v, op = 1) => { const [f, i, b] = part(v); return `background:${f};color:${i};opacity:${op};` + (b[0] === '_' ? `box-shadow:0 1px 0 ${b.slice(1)};border-color:transparent;border-radius:${f === 'transparent' ? 0 : '6px 6px 0 0'};` : `border-color:${b};`); };
+const field = (v, op = 1) => { const [f, i, b] = part(v); return `background:${f};color:${i};opacity:${op};` + (b[0] === '_' ? `box-shadow:0 1px 0 ${b.slice(1)};border-radius:${f === 'transparent' ? '0;padding-left:0' : '6px 6px 0 0'};` : `box-shadow:inset 0 0 0 1px ${b};${f === 'transparent' && b === 'transparent' ? 'padding-left:0;' : ''}`); };
+const check = (v, lab, op, lop, name) => { const [f, i, b] = part(v); return `<span class="c" style="color:${lab}"><i style="background:${f};border-color:${b};opacity:${op}"><svg viewBox="0 0 12 12" style="stroke:${i}"><path d="M2.2 6.3 4.9 9l5-5.8"/></svg></i><span style="opacity:${lop}">${name}</span></span>`; };
+const sw = (v, on, op) => { const [f, i, b] = part(v); return `<span class="t ${on ? 'on' : ''}" style="background:${f};border-color:${b};opacity:${op}"><b style="background:${i}"></b></span>`; };
+function tile([name, why, get], dark) {
+  const [e, x] = get(dark), op = x.op ?? 1, of = (k) => x.solid?.includes(k) ? 1 : op, lop = x.labOp ?? 1, lab = x.lab ?? e.tx;
+  const btn = (k, t) => e[k] ? `<span class="b" style="${box(e[k])}">${t}</span><span class="b" style="${box(x[k], of(k))}">${t}</span>` : '';
+  const ro = x.ro ? `<span class="f" style="${field(x.ro)}">https://example.com/kui.git</span>` : `<span class="none">${x.same ? '평소 입력창과 똑같음' : '따로 정한 모양을 찾지 못함'}</span>`;
+  return `<div class="tile" style="background:${e.pg};color:${e.tx}"><h3>${name}</h3><div class="cols"><span class="cap">평소</span><span class="cap">비활성</span>${btn('main', '보내기')}${btn('sec', '취소')}${btn('bad', '지우기')}
+${check(e.on, e.tx, 1, 1, '알림 받기')}${check(x.on, lab, op, lop, '알림 받기')}${check(e.off, e.tx, 1, 1, '요약 메일')}${check(x.off, lab, op, lop, '요약 메일')}
+<span class="pair">${sw(e.son, 1, 1)}${sw(e.soff, 0, 1)}</span><span class="pair">${sw(x.son, 1, op)}${sw(x.soff, 0, op)}</span>
+<span class="f" style="${field(e.in)}">한글 입력</span><span class="f" style="${field(x.in, op)}">한글 입력</span></div>
+<div class="ro"><span class="cap">읽기 전용 입력창</span>${ro}</div><p class="why">${why}</p></div>`;
+}
+function draw(t) {
+  document.documentElement.dataset.theme = t;
+  document.querySelector('#out').innerHTML = sets.map(([h, p, list]) => `<h2>${h}</h2><p class="lead">${p}</p><div class="grid">${list.map((s) => tile(s, t === 'dark')).join('')}</div>`).join('');
+  document.querySelectorAll('[data-t]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.t === t));
+}
+document.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => draw(b.dataset.t));
+draw(location.hash === '#dark' ? 'dark' : 'light');
+</script>

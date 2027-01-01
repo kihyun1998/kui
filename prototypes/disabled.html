@@ -1,0 +1,255 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. How a disabled control and a read-only input look in kui. Sizes and colours are those of kui_core.
+
+Design brief, confirmed by the owner on 2027-01-01:
+- Job: show what cannot be used now, and what can be read but not changed, without trying it.
+- People and situation: a person filling in a form: a send button that is not ready, settings locked for lack of rights, an address to copy.
+- The one thing: what works and what does not part at a glance. Read-only looks different from disabled.
+- Proof: a person points at every disabled and every read-only control without being told.
+- Only true here: colours move when a control becomes disabled or usable. A disabled button shows its tooltip.
+- Real content: a form for an issue, the settings of a repository, a sheet of all controls, on and off, light and dark; one, some or all disabled.
+- States: disabled while on; the chosen tab disabled; an input with and without text; a button that is disabled by its own press and keeps the keyboard.
+- In scope: three buttons, input, checkbox, switch, one tab, one menu item, read-only input. Out: loading button, partly ticked checkbox. Untouched: how controls look when they work.
+- Constraints: disabled text steps back but stays readable. Read-only text keeps 4.5:1. Colours are set one by one, since fading a whole control lets its outline show through.
+- Taste: simple, modern, precise, with motion. No thick blue band and no heavy outline on inputs.
+- Verdict, 2027-01-01: D. Grey fills part what works from what does not, the text stays readable, and a thin line keeps the secondary
+  button apart from its usual look. Read-only takes B's underline, which neither a working nor a disabled input has.
+-->
+<html lang="ko" data-theme="light" data-variant="A">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kui 시제품: 비활성 상태</title>
+<style>
+@font-face{font-family:P;src:url(assets/PretendardVariable.woff2);font-weight:45 920}
+[data-theme=light]{--bg:#fff;--surface:#fff;--well:#f3f3f3;--text:#141414;--sub:#525252;--muted:#707070;--hair:#e8e8e8;--ctl:#868686;--line:#dedede;--line2:#c4c4c4;--accent:#1560ea;--ink:#1560ea;--bad:#c42b2b;color-scheme:light}
+[data-theme=dark]{--bg:#0c0c0d;--surface:#161617;--well:#1c1c1e;--text:#f0f0f0;--sub:#b7b7b7;--muted:#929292;--hair:#29292b;--ctl:#767676;--line:#333336;--line2:#4c4c50;--accent:#2b6df0;--ink:#7fadff;--bad:#c42b2b;color-scheme:dark}
+
+/* A: the same shapes, every colour moved towards the surface */
+[data-variant=A] [data-theme],[data-variant=A][data-theme]{
+ --d-text:color-mix(in srgb,var(--text) 60%,var(--surface));
+ --d-main:color-mix(in srgb,var(--text) 46%,var(--surface));--d-main-ink:var(--bg);--d-main-line:transparent;
+ --d-sec:color-mix(in srgb,var(--well) 70%,var(--surface));--d-sec-ink:var(--d-text);--d-sec-line:transparent;
+ --d-bad:color-mix(in srgb,var(--bad) 46%,var(--surface));--d-bad-ink:#fff;--d-bad-line:transparent;
+ --d-on:color-mix(in srgb,var(--accent) 48%,var(--surface));--d-on-line:var(--d-on);--d-tick:#fff;
+ --d-off:var(--surface);--d-off-line:color-mix(in srgb,var(--ctl) 45%,var(--surface));
+ --d-track:color-mix(in srgb,var(--hair) 55%,var(--surface));--d-track-line:var(--d-off-line);--d-knob:color-mix(in srgb,#fff 82%,var(--surface));--d-knob-line:#0001;--d-knob-shadow:none;
+ --d-field:var(--surface);--d-field-line:color-mix(in srgb,var(--line) 60%,var(--surface));--d-field-ink:var(--d-text);
+ --r-field:var(--well);--r-line:transparent;--r-under:transparent;--r-pad:12px;
+ --d-tab:color-mix(in srgb,var(--sub) 58%,var(--well));--d-tab-on:color-mix(in srgb,var(--ink) 55%,var(--surface))}
+/* B: no fill and no shadow, a thin line is all that is left */
+[data-variant=B] [data-theme],[data-variant=B][data-theme]{
+ --d-text:var(--muted);
+ --d-main:transparent;--d-main-ink:var(--muted);--d-main-line:var(--line);
+ --d-sec:transparent;--d-sec-ink:var(--muted);--d-sec-line:var(--hair);
+ --d-bad:transparent;--d-bad-ink:color-mix(in srgb,var(--bad) 62%,var(--muted));--d-bad-line:var(--line);
+ --d-on:transparent;--d-on-line:var(--line2);--d-tick:var(--muted);
+ --d-off:transparent;--d-off-line:var(--line2);
+ --d-track:transparent;--d-track-line:var(--line2);--d-knob:var(--line2);--d-knob-line:transparent;--d-knob-shadow:none;
+ --d-field:transparent;--d-field-line:var(--hair);--d-field-ink:var(--muted);
+ --r-field:transparent;--r-line:transparent;--r-under:var(--line);--r-pad:0px;
+ --d-tab:var(--muted);--d-tab-on:var(--muted)}
+/* C: no blue and no red, grey fills, text that reads well */
+[data-variant=C] [data-theme],[data-variant=C][data-theme],[data-variant=D] [data-theme],[data-variant=D][data-theme]{
+ --grey:color-mix(in srgb,var(--text) 9%,var(--surface));
+ --d-text:var(--muted);
+ --d-main:var(--grey);--d-main-ink:var(--muted);--d-main-line:transparent;
+ --d-sec:var(--well);--d-sec-ink:var(--muted);--d-sec-line:transparent;
+ --d-bad:var(--grey);--d-bad-ink:var(--muted);--d-bad-line:transparent;
+ --d-on:color-mix(in srgb,var(--text) 36%,var(--surface));--d-on-line:var(--d-on);--d-tick:var(--surface);
+ --d-off:var(--grey);--d-off-line:var(--grey);
+ --d-track:var(--grey);--d-track-line:var(--grey);--d-knob:var(--surface);--d-knob-line:transparent;--d-knob-shadow:none;
+ --d-field:var(--well);--d-field-line:transparent;--d-field-ink:var(--muted);
+ --r-field:transparent;--r-line:transparent;--r-under:transparent;--r-pad:0px;
+ --d-tab:color-mix(in srgb,var(--muted) 78%,var(--well));--d-tab-on:var(--muted)}
+/* D: C with a thin line around what is disabled, and a line under what is read-only */
+[data-variant=D] [data-theme],[data-variant=D][data-theme]{
+ --d-main-line:var(--line);--d-sec-line:var(--line);--d-bad-line:var(--line);
+ --d-off-line:var(--line2);--d-track-line:var(--line2);--d-field-line:var(--hair);
+ --r-under:var(--line);--d-tab:var(--muted)}
+
+*{box-sizing:border-box;margin:0}
+body{font:400 14px/1.5 P,sans-serif;letter-spacing:-.012em;word-break:keep-all;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;padding:40px 32px 120px;transition:background .25s,color .25s}
+button,input{font:inherit;color:inherit;letter-spacing:inherit;border:0;background:none;padding:0;text-align:left}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent}:focus{outline:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[aria-disabled=true]{cursor:default}
+.page{display:grid;grid-template-columns:repeat(2,minmax(0,420px));gap:24px;justify-content:center;max-width:1180px;margin:0 auto}
+.card{background:var(--surface);border:1px solid var(--hair);border-radius:20px;padding:24px;display:flex;flex-direction:column;gap:16px;min-width:0;color:var(--text)}
+h2{font-size:17px;font-weight:600;letter-spacing:-.02em}.note{font-size:13px;color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center}.grow{flex:1;min-width:0}
+.field{display:flex;flex-direction:column;gap:6px}.field>span{font-size:13px;color:var(--sub);font-weight:500}
+
+.btn{position:relative;font-weight:500;height:36px;padding:0 15px;border-radius:11px;text-align:center;white-space:nowrap;border:1px solid transparent;transition:background .2s,color .2s,border-color .2s,transform .12s}
+.btn:not([aria-disabled=true]):active{transform:scale(.97)}
+.main{background:var(--text);color:var(--bg)}.main:hover{background:color-mix(in srgb,var(--text) 84%,var(--bg))}
+.sec{background:var(--well)}.sec:hover{background:color-mix(in srgb,var(--text) 5%,var(--well))}
+.bad{background:var(--bad);color:#fff}.bad:hover{background:color-mix(in srgb,var(--bad) 88%,#000)}
+.main[aria-disabled=true]{background:var(--d-main);color:var(--d-main-ink);border-color:var(--d-main-line)}
+.sec[aria-disabled=true]{background:var(--d-sec);color:var(--d-sec-ink);border-color:var(--d-sec-line)}
+.bad[aria-disabled=true]{background:var(--d-bad);color:var(--d-bad-ink);border-color:var(--d-bad-line)}
+
+.in{width:100%;height:40px;border-radius:11px;padding:0 12px;background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .2s,background .2s,color .2s,padding .2s}
+.in:hover{box-shadow:inset 0 0 0 1px var(--line2)}.in::placeholder{color:var(--muted);opacity:1}
+.in:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--accent),0 0 0 2px color-mix(in srgb,var(--accent) 16%,transparent)}
+.in:disabled{background:var(--d-field);color:var(--d-field-ink);-webkit-text-fill-color:var(--d-field-ink);box-shadow:inset 0 0 0 1px var(--d-field-line);cursor:default}
+.in:disabled::placeholder{color:color-mix(in srgb,var(--d-field-ink) 72%,var(--surface))}
+.in[readonly]{background:var(--r-field);box-shadow:inset 0 0 0 1px var(--r-line),0 1px 0 0 var(--r-under);padding:0 var(--r-pad);text-overflow:ellipsis}
+[data-variant=B] .in[readonly],[data-variant=C] .in[readonly],[data-variant=D] .in[readonly]{border-radius:0}
+.in[readonly]:focus-visible{box-shadow:inset 0 0 0 1px var(--r-line),0 1px 0 0 var(--r-under),0 0 0 1px var(--accent)}
+[data-variant=B] .in[readonly]:focus-visible,[data-variant=C] .in[readonly]:focus-visible,[data-variant=D] .in[readonly]:focus-visible{box-shadow:0 1px 0 0 var(--accent)}
+
+.tog{display:flex;align-items:center;gap:10px;min-height:32px;font-weight:500;width:100%;border-radius:8px;transition:color .2s}
+.tog[role=checkbox]{width:auto;align-self:flex-start}
+.tog[role=switch]{justify-content:space-between}
+.box{width:17px;height:17px;border-radius:5.2px;flex:none;border:1.25px solid var(--ctl);background:var(--surface);display:grid;place-items:center;transition:background .2s,border-color .2s}
+.box svg{width:11px;height:11px;stroke:#fff;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:14;stroke-dashoffset:14;transition:stroke-dashoffset .22s,stroke .2s}
+[aria-checked=true] .box{background:var(--accent);border-color:var(--accent)}[aria-checked=true] .box svg{stroke-dashoffset:0}
+.track{width:40px;height:23px;border-radius:12px;flex:none;border:1.25px solid var(--ctl);background:var(--hair);position:relative;transition:background .22s,border-color .22s}
+.track i{position:absolute;left:1.75px;top:1.75px;width:17px;height:17px;border-radius:9px;background:#fff;box-shadow:0 0 0 .5px #0002,0 1px 2px #0003,0 3px 7px #0001;transition:transform .32s cubic-bezier(.3,1.35,.5,1),background .2s,box-shadow .2s}
+[aria-checked=true] .track{background:var(--accent);border-color:var(--accent)}[aria-checked=true] .track i{transform:translateX(17px)}
+.tog[aria-disabled=true]{color:var(--d-text)}
+.tog[aria-disabled=true] .box{background:var(--d-off);border-color:var(--d-off-line)}
+.tog[aria-disabled=true][aria-checked=true] .box{background:var(--d-on);border-color:var(--d-on-line)}
+.tog[aria-disabled=true] .box svg{stroke:var(--d-tick)}
+.tog[aria-disabled=true] .track{background:var(--d-track);border-color:var(--d-track-line)}
+.tog[aria-disabled=true][aria-checked=true] .track{background:var(--d-on);border-color:var(--d-on-line)}
+.tog[aria-disabled=true] .track i{background:var(--d-knob);box-shadow:0 0 0 .5px var(--d-knob-line)}
+
+.tabs{position:relative;display:inline-flex;align-self:flex-start;background:var(--well);border:1px solid var(--hair);border-radius:13px;padding:2px}
+.tabs button{position:relative;height:34px;padding:0 18px;font-weight:500;color:var(--sub);border-radius:10px;transition:color .2s}
+.tabs [aria-selected=true]{color:var(--ink)}
+.tabs [aria-disabled=true]{color:var(--d-tab)}.tabs [aria-disabled=true][aria-selected=true]{color:var(--d-tab-on)}
+.mark{position:absolute;top:2px;height:34px;border-radius:10px;background:var(--surface);box-shadow:0 0 0 1px var(--hair),0 1px 2px #0001;transition:left .32s cubic-bezier(.3,1.2,.5,1),width .32s cubic-bezier(.3,1.2,.5,1)}
+
+.menu{position:relative}.pop{position:absolute;z-index:5;top:42px;left:0;width:220px;padding:5px;background:var(--surface);border:1px solid var(--hair);border-radius:14px;box-shadow:0 12px 32px #0002,0 2px 6px #0001;opacity:0;transform:translateY(-6px) scale(.98);transform-origin:30px 0;pointer-events:none;transition:.18s}
+.pop.open,.pop.still{opacity:1;transform:none;pointer-events:auto}.pop.still{position:static;box-shadow:none;width:100%}
+.pop button{display:flex;width:100%;padding:7px 10px;border-radius:9px;font-weight:500;gap:12px}.pop button span{margin-left:auto;color:var(--sub);font-weight:400}
+.pop button:hover,.pop button:focus-visible{background:var(--well);outline:none}
+.pop [aria-disabled=true],.pop [aria-disabled=true] span{color:var(--d-text)}
+.pop [aria-disabled=true]:hover{background:none}.pop [aria-disabled=true]:focus-visible{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.arrow{display:inline-block;width:7px;height:7px;border:solid;border-width:0 1.4px 1.4px 0;transform:translateY(-2px) rotate(45deg);margin-left:9px}
+
+.tip{position:fixed;z-index:20;background:var(--text);color:var(--bg);font-size:12.5px;padding:5px 10px;border-radius:8px;pointer-events:none;opacity:0;transform:translate(-50%,4px);transition:opacity .15s,transform .15s;white-space:nowrap}.tip.on{opacity:1;transform:translate(-50%,0)}
+
+.sheet{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.half{background:var(--surface);color:var(--text);border:1px solid var(--hair);border-radius:20px;padding:22px 24px;display:grid;grid-template-columns:1fr 1fr;gap:12px 28px;align-items:center;min-width:0}
+.half>b{font-weight:600;font-size:13px;color:var(--sub)}.half .wide{grid-column:1/-1}
+.half .btn{justify-self:start}
+
+.bar{position:fixed;z-index:30;left:50%;bottom:24px;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:5px;border-radius:16px;background:#141414;color:#fff;box-shadow:0 10px 30px #0004,0 0 0 1px #fff2;white-space:nowrap}
+.bar button{padding:7px 14px;border-radius:11px;font-weight:500;color:#fffb}.bar button[aria-pressed=true]{background:#fff;color:#141414}.bar i{width:1px;height:20px;background:#fff3;margin:0 4px}
+@media(max-width:900px){.page,.sheet{grid-template-columns:minmax(0,1fr)}body{padding:24px 16px 120px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<body>
+<div class="page">
+  <form class="card" id="issue" onsubmit="return false">
+    <div><h2>새 이슈</h2><p class="note" id="said">제목을 쓰면 보낼 수 있습니다</p></div>
+    <label class="field"><span>제목</span><input class="in" id="title" placeholder="무엇이 문제인가요?" autocomplete="off"></label>
+    <div class="tabs" role="tablist" aria-label="내용" id="t1"><i class="mark"></i><button type="button" role="tab" aria-selected="true">작성</button><button type="button" role="tab" id="preview" data-tip="내용을 먼저 적으세요">미리보기</button><button type="button" role="tab">템플릿</button></div>
+    <input class="in" id="body" placeholder="내용" autocomplete="off" aria-label="내용">
+    <button type="button" class="tog" role="checkbox" aria-checked="false"><i class="box"><svg viewBox="0 0 12 12"><path d="M2.2 6.3 4.9 9l5-5.8"/></svg></i>나에게 배정</button>
+    <button type="button" class="tog" role="checkbox" aria-checked="true" aria-disabled="true" data-tip="공개 저장소에서는 늘 켜져 있습니다"><i class="box"><svg viewBox="0 0 12 12"><path d="M2.2 6.3 4.9 9l5-5.8"/></svg></i>누구나 볼 수 있음</button>
+    <div class="row"><div class="menu"><button type="button" class="btn sec" id="more" aria-haspopup="menu" aria-expanded="false">더 보기<i class="arrow"></i></button>
+      <div class="pop" role="menu"><button type="button" role="menuitem">초안으로 저장<span>Ctrl+S</span></button><button type="button" role="menuitem" aria-disabled="true">담당자 바꾸기</button><button type="button" role="menuitem">복제<span>Ctrl+D</span></button><button type="button" role="menuitem" aria-disabled="true">다른 저장소로 옮기기<span>Ctrl+M</span></button></div></div>
+      <span class="grow"></span><button type="button" class="btn sec" id="clear">비우기</button><button type="button" class="btn main" id="send" data-tip="제목을 먼저 입력하세요">보내기</button></div>
+  </form>
+
+  <div class="card" id="settings">
+    <div class="row"><div class="grow"><h2>저장소 설정</h2><p class="note" id="why">관리자만 바꿀 수 있습니다</p></div></div>
+    <button type="button" class="tog" role="switch" aria-checked="false" id="admin">관리자로 보기<i class="track"><i></i></i></button>
+    <label class="field"><span>저장소 이름</span><input class="in lock" value="kui"></label>
+    <label class="field"><span>주소</span><input class="in" readonly value="https://github.com/kihyun1998/kui.git"></label>
+    <div><button type="button" class="tog lock" role="switch" aria-checked="true">공개 저장소<i class="track"><i></i></i></button>
+    <button type="button" class="tog lock" role="switch" aria-checked="false">병합한 브랜치 자동으로 지우기<i class="track"><i></i></i></button>
+    <button type="button" class="tog lock" role="switch" aria-checked="true">이슈 받기<i class="track"><i></i></i></button></div>
+    <div class="row"><button type="button" class="btn bad lock">저장소 지우기</button><span class="grow"></span><button type="button" class="btn main lock">저장</button></div>
+  </div>
+
+  <div class="sheet" id="sheet"></div>
+</div>
+<div class="tip" role="tooltip"></div>
+<div class="bar"><button data-v="A">A 흐리게</button><button data-v="B">B 평평하게</button><button data-v="C">C 회색으로</button><button data-v="D">D 추천안</button><i></i><button id="dark">어둡게</button></div>
+<script>
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const root = document.documentElement, off = (e) => e.getAttribute('aria-disabled') === 'true';
+const disable = (e, v) => { if (e.matches('input')) e.disabled = v; else v ? e.setAttribute('aria-disabled', 'true') : e.removeAttribute('aria-disabled'); };
+const tick = '<i class="box"><svg viewBox="0 0 12 12"><path d="M2.2 6.3 4.9 9l5-5.8"/></svg></i>', track = '<i class="track"><i></i></i>';
+
+const pair = (make) => make('') + make(' aria-disabled="true"');
+const half = (theme, name) => `<div class="half" data-theme="${theme}"><b>${name}: 쓸 수 있음</b><b>비활성</b>
+${[['main', '보내기'], ['sec', '취소'], ['bad', '지우기']].map(([c, t]) => pair((d) => `<button class="btn ${c}"${d}>${t}</button>`)).join('')}
+${[true, false].map((on) => pair((d) => `<button class="tog" role="checkbox" aria-checked="${on}"${d}>${tick}${on ? '알림 받기' : '요약 메일'}</button>`)).join('')}
+${[true, false].map((on) => pair((d) => `<button class="tog" role="switch" aria-checked="${on}"${d}>${on ? '공개' : '보관'}${track}</button>`)).join('')}
+<input class="in" value="한글 입력" aria-label="글이 있는 입력창"><input class="in" value="한글 입력" disabled aria-label="비활성 입력창">
+<input class="in" placeholder="이름" aria-label="빈 입력창"><input class="in" placeholder="이름" disabled aria-label="빈 비활성 입력창">
+<b class="wide">읽기 전용</b><input class="in wide" readonly value="https://github.com/kihyun1998/kui.git" aria-label="읽기 전용 입력창">
+<b>탭: 하나만 비활성</b><b>선택된 탭이 비활성</b>
+<div class="tabs" role="tablist"><i class="mark"></i><button role="tab" aria-selected="true">개요</button><button role="tab" aria-disabled="true">활동</button></div>
+<div class="tabs" role="tablist"><i class="mark"></i><button role="tab" aria-selected="true" aria-disabled="true">개요</button><button role="tab">활동</button></div>
+<div class="pop still wide" role="menu"><button role="menuitem">복제<span>Ctrl+D</span></button><button role="menuitem" aria-disabled="true">옮기기<span>Ctrl+M</span></button><button role="menuitem">보관</button></div></div>`;
+$('#sheet').innerHTML = half('light', '밝게') + half('dark', '어둡게');
+
+const mark = (tabs) => { const t = $('[aria-selected=true]', tabs), m = $('.mark', tabs); m.style.left = t.offsetLeft + 'px'; m.style.width = t.offsetWidth + 'px'; };
+const marks = () => $$('.tabs').forEach(mark);
+const tabStops = () => { for (const e of $$('.btn,.tog')) e.tabIndex = off(e) && e !== document.activeElement ? -1 : 0; for (const t of $$('[role=tab]')) t.tabIndex = t.getAttribute('aria-selected') === 'true' ? 0 : -1; for (const i of $$('[role=menuitem]')) i.tabIndex = -1; };
+
+let sending = false;
+function form() {
+  const ready = $('#title').value.trim() !== '' && !sending;
+  disable($('#send'), !ready);
+  disable($('#preview'), $('#body').value.trim() === '');
+  disable($('#clear'), sending || !($('#title').value || $('#body').value));
+  disable($('#title'), sending); disable($('#body'), sending);
+  $('#send').textContent = sending ? '보내는 중' : '보내기';
+  $('#send').dataset.tip = sending ? '' : ready ? '' : '제목을 먼저 입력하세요';
+  tabStops();
+}
+function locks() {
+  const admin = $('#admin').getAttribute('aria-checked') === 'true';
+  $$('#settings .lock').forEach((e) => disable(e, !admin));
+  $('#why').textContent = admin ? '바꾼 것은 저장해야 반영됩니다' : '관리자만 바꿀 수 있습니다';
+  tabStops();
+}
+addEventListener('input', form);
+const pop = $('#issue .pop'), openMenu = (v) => { pop.classList.toggle('open', v); $('#more').setAttribute('aria-expanded', v); if (v) $('[role=menuitem]', pop).focus(); };
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return openMenu(false);
+  if (off(b)) return;
+  if (b.dataset.v) return choose(b.dataset.v);
+  if (b.id === 'dark') return shade(root.dataset.theme !== 'dark');
+  if (b.id === 'more') return openMenu(!pop.classList.contains('open'));
+  if (b.closest('#issue .pop')) { openMenu(false); return $('#more').focus(); }
+  openMenu(false);
+  if (b.matches('.tog')) { b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true'); if (b.id === 'admin') locks(); }
+  if (b.matches('[role=tab]')) { $$('[role=tab]', b.parentNode).forEach((t) => t.setAttribute('aria-selected', t === b)); mark(b.parentNode); tabStops(); }
+  if (b.id === 'clear') { $('#title').value = $('#body').value = ''; $('#said').textContent = '제목을 쓰면 보낼 수 있습니다'; form(); }
+  if (b.id === 'send') { sending = true; hideTip(); $('#said').textContent = '보내고 있습니다'; form(); setTimeout(() => { sending = false; $('#said').textContent = '보냈습니다. 키보드 위치는 보내기에 그대로 있습니다'; form(); }, 1800); }
+});
+addEventListener('keydown', (e) => {
+  const list = e.target.closest?.('[role=menu],[role=tablist]');
+  if (list) {
+    const items = $$('[role=menuitem],[role=tab]', list), step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (step) { const next = items[(items.indexOf(e.target) + step + items.length) % items.length]; next.focus(); if (next.matches('[role=tab]')) next.click(); e.preventDefault(); }
+    if (e.key === 'Escape') { openMenu(false); $('#more').focus(); }
+    return;
+  }
+  if (e.target.matches?.('input')) { if (e.key === 'Enter' && e.target.closest('#issue') && !e.isComposing) $('#send').click(); return; }
+  const at = 'ABCD'.indexOf(root.dataset.variant);
+  if (e.key === 'ArrowRight') choose('ABCD'[(at + 1) % 4]);
+  if (e.key === 'ArrowLeft') choose('ABCD'[(at + 3) % 4]);
+});
+const tip = $('.tip'), hideTip = () => tip.classList.remove('on');
+let wait;
+document.addEventListener('pointerover', (e) => {
+  clearTimeout(wait); hideTip();
+  const b = e.target.closest('[data-tip]');
+  if (!b?.dataset.tip || (b.id === 'preview' && !off(b))) return;
+  wait = setTimeout(() => { const r = b.getBoundingClientRect(); tip.textContent = b.dataset.tip; tip.style.left = r.x + Math.min(r.width, 200) / 2 + 'px'; tip.style.top = r.y - 34 + 'px'; tip.classList.add('on'); }, 350);
+});
+function choose(v) { root.dataset.variant = v; $$('[data-v]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v)); const u = new URL(location); u.searchParams.set('variant', v); history.replaceState(0, '', u); }
+function shade(d) { root.dataset.theme = d ? 'dark' : 'light'; $('#dark').textContent = d ? '밝게' : '어둡게'; }
+const q = new URLSearchParams(location.search);
+choose('ABCD'.includes(q.get('variant') || '-') ? q.get('variant') : 'D'); shade(q.has('dark'));
+form(); locks(); document.fonts.ready.then(marks); addEventListener('resize', marks);
+</script>
