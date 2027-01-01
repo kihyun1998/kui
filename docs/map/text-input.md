@@ -31,7 +31,8 @@ Chosen while building it, on 2027-01-01:
 - `crates/kui_core/src/edit.rs`: `Editor`, `Edit`
 - `crates/kui_core/src/history.rs`: `History`
 - `crates/kui_core/src/clicks.rs`: `DoubleClick`, `Clicks`
-- `crates/kui_core/src/edit_menu.rs`, `crates/kui_core/src/ui/edit_menu.rs`: `Clipboard`, `EditWords`, `Ui::open_edit_menu`
+- `crates/kui_core/src/clipboard.rs`, `crates/kui_core/src/ui/clipboard.rs`: `Clipboard`, `Ui::cut`, `Ui::copy`, `Ui::paste`
+- `crates/kui_core/src/edit_menu.rs`, `crates/kui_core/src/ui/edit_menu.rs`: `EditWords`, `Ui::open_edit_menu`
 - `crates/kui_desktop/src/clicks.rs`, `crates/kui_desktop/src/clipboard.rs`, `crates/kui_desktop/src/keys.rs`: what each system says
 - `crates/kui_web/js/kui.js`: `describe`
 - `crates/kui_core/tests/editing.rs`, `checks/mac/src/form.rs`, `checks/web/form.mjs`: the tests and the checks

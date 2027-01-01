@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc};
 use super::{Content, NodeId, Ui};
 use crate::{
     edit::Edit,
-    edit_menu::{Clipboard, EditAct, EditWords, edit_menu},
+    edit_menu::{EditAct, EditWords, edit_menu},
 };
 
 #[derive(Clone, Copy)]
@@ -15,11 +15,6 @@ pub(super) struct Answer {
 }
 
 impl Ui {
-    /// Sets what [`cut`](Self::cut), [`copy`](Self::copy), [`paste`](Self::paste) and the menu of an input use.
-    pub fn set_clipboard(&mut self, clipboard: impl Clipboard + 'static) {
-        self.clipboard = Some(Box::new(clipboard));
-    }
-
     /// Sets what the menu of an input says.
     pub fn set_edit_words(&mut self, words: EditWords) {
         self.edit_words = words;
@@ -97,44 +92,12 @@ impl Ui {
         }
     }
 
-    /// Copies the selection of the focused input.
-    pub fn copy(&mut self) {
-        self.act(EditAct::Copy);
-    }
-
-    /// Copies the selection of the focused input and removes it.
-    pub fn cut(&mut self) {
-        self.act(EditAct::Cut);
-    }
-
-    /// Puts the text of the clipboard in place of the selection of the focused input.
-    pub fn paste(&mut self) {
-        self.act(EditAct::Paste);
-    }
-
-    fn act(&mut self, act: EditAct) {
-        if let Some(id) = self.focused_input() {
-            self.act_on(id, act);
-        }
-    }
-
     fn act_on(&mut self, id: NodeId, act: EditAct) {
-        let edit = match act {
-            EditAct::Copy | EditAct::Cut if !self.copy_from(id) => return,
-            EditAct::Copy => return,
-            EditAct::Cut => Edit::Cut,
-            EditAct::Paste => match self.clipboard.as_mut().and_then(|c| c.text()) {
-                Some(text) => Edit::Paste(text),
-                None => return,
-            },
-            EditAct::SelectAll => Edit::SelectAll,
-        };
-        self.change(id, |e| e.apply(edit));
-    }
-
-    fn copy_from(&mut self, id: NodeId) -> bool {
-        let Content::Input { editor, .. } = &self.nodes[&id].content else { return false };
-        let text = editor.selected();
-        !text.is_empty() && self.clipboard.as_mut().is_some_and(|c| c.set_text(text))
+        match act {
+            EditAct::Cut => self.cut_from(id),
+            EditAct::Copy => _ = self.copy_from(id),
+            EditAct::Paste => self.paste_into(id),
+            EditAct::SelectAll => self.change(id, |e| e.apply(Edit::SelectAll)),
+        }
     }
 }

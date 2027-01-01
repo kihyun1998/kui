@@ -3,9 +3,10 @@ use std::{collections::BTreeMap, mem, ops::Range, rc::Rc};
 use crate::{
     brush::{Brush, snap},
     clicks::{Clicks, DoubleClick},
+    clipboard::Clipboard,
     control::{Feel, Grip, LABEL, TabRow, knob_lands_on, paint_tabs, paint_toggle},
     edit::{Edit, Editor, floor_boundary},
-    edit_menu::{Clipboard, EditWords},
+    edit_menu::EditWords,
     motion::{Animation, Around, Inside, Spot, Travel},
     scene::{Clip, Color, Frame, Rect, Scene},
     scroll::{ScrollState, ScrollStep, Scroller, bar_strip},
@@ -20,6 +21,7 @@ use crate::{
 };
 
 mod access;
+mod clipboard;
 mod edit_menu;
 mod overlay;
 mod toast;

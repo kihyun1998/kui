@@ -2,6 +2,7 @@
 
 mod brush;
 mod clicks;
+mod clipboard;
 mod control;
 mod edit;
 mod edit_menu;
@@ -21,8 +22,9 @@ mod ui;
 mod view;
 
 pub use clicks::DoubleClick;
+pub use clipboard::Clipboard;
 pub use edit::{Boundary, Edit};
-pub use edit_menu::{Clipboard, EditWords};
+pub use edit_menu::EditWords;
 pub use overlay::{Dialog, Menu, MenuItem, dialog, item, menu};
 pub use scene::{ATLAS_SIZE, Backend, Color, DirtyRows, Frame, Quad, Rect};
 pub use scroll::{ScrollState, ScrollStep};
