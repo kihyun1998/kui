@@ -1673,17 +1673,17 @@ impl Ui {
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         let (body, focus, radius) = (brush.snap(rect), node.animation.on.drawn()[0], theme.control_radius);
-        let band = if view.read_only { 0.0 } else { theme.focus_band * focus };
-        if band > 0.0 {
-            brush.scene.rect(body.inset(-band, -band), radius + band, theme.accent.alpha(0.14));
-        }
         let off = node.animation.off.drawn()[0];
-        let outline = theme.input_outline.mix(theme.input_outline_hovered, if view.read_only { 0.0 } else { node.animation.hover.value });
-        let outline = outline.mix(theme.border, off).mix(theme.accent, focus);
+        let outline = |usual: Color| usual.mix(theme.border, off).mix(theme.accent, focus);
         if view.read_only {
-            brush.scene.rect(Rect { y: body.y + body.h - 1.0, h: 1.0, ..body }, 0.0, outline);
+            brush.scene.rect(Rect { y: body.y + body.h - 1.0, h: 1.0, ..body }, 0.0, outline(theme.input_outline));
         } else {
-            brush.scene.outlined(body, radius, 1.0 + 0.5 * focus, outline, theme.surface.mix(theme.well, off));
+            let band = theme.focus_band * focus;
+            if band > 0.0 {
+                brush.scene.rect(body.inset(-band, -band), radius + band, theme.accent.alpha(0.14));
+            }
+            let usual = theme.input_outline.mix(theme.input_outline_hovered, node.animation.hover.value);
+            brush.scene.outlined(body, radius, 1.0 + 0.5 * focus, outline(usual), theme.surface.mix(theme.well, off));
         }
 
         let area = body.inset(view.padding(), 0.0);
@@ -2273,7 +2273,6 @@ impl Ui {
             let node = &self.nodes[&s.id];
             s.description = node.tooltip.clone().unwrap_or_default();
             s.disabled = node.is_disabled();
-            s.read_only = matches!(&node.content, Content::Input { view, .. } if view.read_only);
             s.tooltip = (self.tooltip.owner == Some(s.id)).then_some(self.tooltip.id);
         }
         let mut stops = out.iter().filter_map(|s| self.stop_of(s.id)).collect::<Vec<_>>().into_iter().peekable();
@@ -2328,6 +2327,7 @@ impl Ui {
             Content::Input { view, editor, .. } => out.push(Semantics {
                 value: editor.text.clone(),
                 placeholder: view.placeholder.clone(),
+                read_only: view.read_only,
                 container,
                 ..Semantics::new(id, Role::Input, view.label.clone(), node.rect).in_style(INPUT_FONT)
             }),
