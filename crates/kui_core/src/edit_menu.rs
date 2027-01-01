@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::{
     overlay::{item, menu_layer},
-    view::{Element, View},
+    view::{Element, Placement, View},
 };
 
 /// The text that is cut, copied and pasted, which a platform gives with [`Ui::set_clipboard`](crate::Ui::set_clipboard).
@@ -75,6 +75,6 @@ pub(crate) fn edit_menu(label: &str, acts: &[EditAct], words: &EditWords, at: [f
     let items: Vec<_> = acts.iter().map(line).collect();
     let close = answer.clone();
     let mut layer = menu_layer(label, &items, None, move || close(None));
-    layer.at = Some(at);
+    layer.placement = Placement::At(at);
     layer.into_element()
 }

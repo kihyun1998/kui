@@ -1200,7 +1200,7 @@ impl Ui {
 
     /// The nearest container around a layer that is more than a component.
     fn anchor(&self, id: NodeId) -> Rect {
-        if let Some([x, y]) = self.layer(id).and_then(|layer| layer.at) {
+        if let Some(Placement::At([x, y])) = self.layer(id).map(|layer| layer.placement) {
             return Rect { x, y, ..Rect::default() };
         }
         if let Some(button) = self.menu_owner(id) {
@@ -1223,13 +1223,13 @@ impl Ui {
         let (Content::Layer(layer), Some(child)) = (&node.content, node.children.first().copied()) else { return };
         let follows = layer.placement.follows_container();
         let Rect { w, h, .. } = self.nodes[&child].rect;
-        let gap = if layer.at.is_some() { 0.0 } else { LAYER_GAP };
+        let gap = if let Placement::At(_) = layer.placement { 0.0 } else { LAYER_GAP };
         let (over, under) = (anchor.y - gap - h, anchor.y + anchor.h + gap);
         let fits_over = over >= WINDOW_MARGIN;
         let fits_under = under + h <= self.height - WINDOW_MARGIN;
         let (x, y) = match layer.placement {
             Placement::Center => ((self.width - w) / 2.0, (self.height - h) / 2.0 - layer.lift),
-            Placement::Below => (anchor.x, if fits_under || !fits_over { under } else { over }),
+            Placement::Below | Placement::At(_) => (anchor.x, if fits_under || !fits_over { under } else { over }),
             Placement::Above => (anchor.x, if fits_over || !fits_under { over } else { under }),
             Placement::Corner => (self.width - w - CORNER_MARGIN, self.height - h - CORNER_MARGIN),
         };

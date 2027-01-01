@@ -4,7 +4,7 @@ use super::{Content, Key, LAYER_GAP, NodeId, Room, Ui, WINDOW_MARGIN, press_kind
 use crate::{
     motion::{Grown, eased},
     scene::Rect,
-    view::{self, Flex, LayerKind, PressKind},
+    view::{self, Flex, LayerKind, Placement, PressKind},
 };
 
 impl Ui {
@@ -133,11 +133,11 @@ impl Ui {
     /// Measures a menu, which gets no more height than there is on the side of its button with more room, or in the window if it has no button.
     pub(super) fn measure_menu(&mut self, id: NodeId) {
         let node = &self.nodes[&id];
-        let (Content::Layer(view::Layer { kind: LayerKind::Menu, fit, at, .. }), Some(child)) = (&node.content, node.children.first().copied()) else { return };
+        let (Content::Layer(view::Layer { kind: LayerKind::Menu, fit, placement, .. }), Some(child)) = (&node.content, node.children.first().copied()) else { return };
         let (anchor, fit) = (self.anchor(id), *fit);
         let taken = LAYER_GAP + WINDOW_MARGIN;
         let beside = (anchor.y - taken).max(self.height - anchor.y - anchor.h - taken);
-        let most = if at.is_some() { self.height - 2.0 * WINDOW_MARGIN } else { beside }.max(0.0);
+        let most = if let Placement::At(_) = placement { self.height - 2.0 * WINDOW_MARGIN } else { beside }.max(0.0);
         self.measure_surface(child, fit, Room::up_to([(self.width - 2.0 * WINDOW_MARGIN).max(0.0), most]));
     }
 
@@ -151,9 +151,9 @@ impl Ui {
         }
         let (surface, anchor) = (self.nodes[node.children.first()?].rect, self.anchor(layer));
         let bottom = surface.y + surface.h - START;
-        let start = match menu.at {
-            Some([x, y]) => Rect { x: x.min(surface.x + surface.w - START).max(surface.x), y: y.min(bottom).max(surface.y), w: START, h: START },
-            None => Rect { y: if surface.y < anchor.y { bottom } else { surface.y }, w: anchor.w, h: START, ..surface },
+        let start = match menu.placement {
+            Placement::At([x, y]) => Rect { x: x.min(surface.x + surface.w - START).max(surface.x), y: y.min(bottom).max(surface.y), w: START, h: START },
+            _ => Rect { y: if surface.y < anchor.y { bottom } else { surface.y }, w: anchor.w, h: START, ..surface },
         };
         let grown = Grown { body: start.mix(surface, at), inside: eased(0.2, 0.9, at), shift: [0.0; 2] };
         Some((grown, (2.0 * at).min(1.0)))
