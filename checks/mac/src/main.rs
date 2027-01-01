@@ -25,6 +25,9 @@ mod example_voiceover;
 #[cfg(target_os = "macos")]
 mod hand;
 #[cfg(target_os = "macos")]
+#[path = "../../knob.rs"]
+mod knob;
+#[cfg(target_os = "macos")]
 mod list;
 #[cfg(target_os = "macos")]
 mod motion;

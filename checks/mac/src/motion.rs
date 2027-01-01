@@ -6,11 +6,11 @@ use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChange
 
 use crate::{
     hand::{ESCAPE, on_the_way},
+    knob::knob_x,
     script::{FRAME, SETTLE, Step, WINDOW, play},
 };
 
 const LONG: Duration = Duration::from_millis(900);
-const KNOB: [f32; 2] = [20.0, 20.0];
 
 struct Kept {
     reduce_next: Option<bool>,
@@ -39,7 +39,7 @@ fn watch(moment: Moment, ui: &mut Ui, kept: &mut Kept) {
     }
     let Moment::Drawn(quads) = moment else { return };
     kept.frames += 1;
-    kept.knob_x.extend(quads.iter().find(|q| q.rect[2..] == KNOB && q.params[2] == 0.0).map(|q| q.rect[0]));
+    kept.knob_x.extend(knob_x(quads));
     kept.backdrop.push(quads.iter().find(|q| q.rect[2..] == WINDOW).map_or(0.0, |q| q.color[3]));
     kept.dialog.push(ui.semantics().iter().any(|s| s.role == Role::Modal));
 }

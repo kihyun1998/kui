@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 #[path = "../../../examples/motion/src/main.rs"]
 mod example_motion;
+#[path = "../../knob.rs"]
+mod knob;
 mod setting;
 
 use std::{
@@ -16,12 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use knob::knob_x;
 use kui_core::{Quad, Ui, component};
 use kui_desktop::{Moment, run_watched};
 use setting::Setting;
 
 const SIZE: (f32, f32) = (560.0, 640.0);
-const KNOB: [f32; 2] = [20.0, 20.0];
 const TRAVEL: f32 = 24.0;
 const LOOK: Duration = Duration::from_millis(700);
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -79,7 +81,7 @@ impl Check {
     }
 
     fn drawn(&mut self, quads: &[Quad], ui: &mut Ui) -> ControlFlow<()> {
-        self.knob.extend(quads.iter().find(|q| q.rect[2..] == KNOB && q.params[2] == 0.0).map(|q| q.rect[0]));
+        self.knob.extend(knob_x(quads));
         if self.opened {
             return ControlFlow::Continue(());
         }
