@@ -2000,9 +2000,9 @@ impl Ui {
             2 => Grain::Word(self.word_under(id, x)),
             _ => Grain::All,
         };
-        match self.grain {
+        match self.grain.clone() {
             Grain::Character => self.caret_to(id, x, select),
-            Grain::Word(_) => self.select_to(x),
+            Grain::Word(word) => self.change(id, |e| e.select(word)),
             Grain::All => self.change(id, |e| e.apply(Edit::SelectAll)),
         }
         true
