@@ -20,7 +20,7 @@ impl Ui {
         self.edit_words = words;
     }
 
-    /// Takes a right click: gives the input under it the keyboard and opens its menu there. Beside a menu that is open it only closes that.
+    /// Takes a right click: gives the input under it the keyboard and opens its menu there, unless that is disabled. Beside a menu that is open it only closes that.
     ///
     /// Outside the selection, the click selects the word under it where `selects_word` is set, as macOS does, and moves the caret there otherwise.
     /// Returns whether a menu opened or closed.
@@ -28,7 +28,7 @@ impl Ui {
         if self.layers.iter().any(|id| self.is_menu(*id)) {
             return self.dismiss_at(x, y);
         }
-        let Some(id) = self.target_at(x, y).filter(|id| self.is_input(*id)) else { return false };
+        let Some(id) = self.readable_at(x, y) else { return false };
         let keeps = self.focused == Some(id) && self.is_on_selection(id, x);
         self.clicks.forget();
         self.set_focus(Some(id), false);
@@ -70,6 +70,7 @@ impl Ui {
         let (selected, all) = (editor.selected().len(), editor.text.len());
         let has_text = self.clipboard.as_mut().is_some_and(|c| c.has_text());
         let usable = |act: &EditAct| match act {
+            EditAct::Cut | EditAct::Paste if !self.is_writable(id) => false,
             EditAct::Cut | EditAct::Copy => selected > 0 && self.clipboard.is_some(),
             EditAct::Paste => has_text,
             EditAct::SelectAll => selected < all,
@@ -84,12 +85,19 @@ impl Ui {
 
     fn answer_edit_menu(&mut self) {
         let Some(Answer { input, act }) = self.answered.take() else { return };
-        let Some(node) = self.nodes.get_mut(&input) else { return };
-        std::mem::take(&mut node.children).into_iter().for_each(|menu| self.remove(menu));
-        self.stale = true;
+        if !self.nodes.contains_key(&input) {
+            return;
+        }
+        self.close_edit_menu(input);
         if let Some(act) = act {
             self.act_on(input, act);
         }
+    }
+
+    pub(super) fn close_edit_menu(&mut self, input: NodeId) {
+        let menus = std::mem::take(&mut self.nodes.get_mut(&input).expect("mounted").children);
+        menus.into_iter().for_each(|menu| self.remove(menu));
+        self.stale = true;
     }
 
     fn act_on(&mut self, id: NodeId, act: EditAct) {

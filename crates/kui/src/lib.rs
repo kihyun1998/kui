@@ -19,14 +19,15 @@
 use std::borrow::Cow;
 
 pub use kui_core::{
-    Align, Button, Children, Color, Component, Cx, Dialog, EditWords, Element, Flex, Input, Layer, List, Menu, MenuItem, Motion, Paint, Radius, Scroll, State, Tabs, Text, Theme, Toast,
-    Toasts, Toggle, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu, row, scroll, switch, tabs, text, themed, toast,
+    Align, Button, Children, Color, Component, Cx, Dialog, EditWords, Element, Flex, Input, Layer, List, Menu, MenuItem, Motion, Paint, Radius, Scroll, State, Tab, Tabs, Text, Theme,
+    Toast, Toasts, Toggle, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu, row, scroll, switch, tab, tabs, text, themed,
+    toast,
 };
 
 pub mod prelude {
     pub use crate::{
         Align, App, Color, Cx, EditWords, Motion, Radius, State, Theme, Toasts, Token, View, Weight, button, card, checkbox, column, component, dialog, input, item, keyed, layer, list, menu,
-        row, scroll, switch, tabs, text, themed, toast,
+        row, scroll, switch, tab, tabs, text, themed, toast,
     };
 }
 

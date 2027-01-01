@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Content, INPUT_FONT, INPUT_PADDING, NodeId, Ui};
+use super::{Content, INPUT_FONT, NodeId, Ui};
 use crate::edit::Edit;
 
 /// What an input holds, a character at a time. Positions are byte offsets.
@@ -30,9 +30,13 @@ pub struct Character {
 impl Ui {
     /// Does what a person's press on a view does, without a place on the screen: it gives the view the keyboard and [`activate`](Self::activate)s it.
     ///
-    /// Where a press outside a menu or another layer dismisses that, as in [`dismiss_at`](Self::dismiss_at), it does nothing else.
+    /// Where a press outside a menu or another layer dismisses that, as in [`dismiss_at`](Self::dismiss_at), it does nothing else,
+    /// and with a view that is disabled it does nothing.
     pub fn press(&mut self, id: NodeId) {
         if self.live(id).is_none() || self.toast_of(id).is_none() && self.dismiss_outside(|ui, layer| ui.is_inside(id, layer)) {
+            return;
+        }
+        if self.is_disabled(id) {
             return;
         }
         self.set_focus(Some(id), true);
@@ -46,8 +50,8 @@ impl Ui {
     /// What an input holds and where each character of it is, as of the last frame. `None` for anything else.
     pub fn input_text(&mut self, id: NodeId) -> Option<InputText> {
         let node = self.nodes.get(&id)?;
-        let Content::Input { editor, scroll, .. } = &node.content else { return None };
-        let (text, selection, left) = (editor.text.clone(), editor.anchor..editor.caret, node.rect.x + INPUT_PADDING - scroll);
+        let Content::Input { view, editor, scroll, .. } = &node.content else { return None };
+        let (text, selection, left) = (editor.text.clone(), editor.anchor..editor.caret, node.rect.x + view.padding() - scroll);
         let run = self.text.run(&text, INPUT_FONT);
         let mut glyphs = run.glyphs.iter().peekable();
         let mut x_at = |byte| {
@@ -64,9 +68,9 @@ impl Ui {
         Some(InputText { selection, left, characters, text })
     }
 
-    /// Puts `text` in place of all that an input holds, as if it was typed. The platform must also reset its input method if that ended a composition.
+    /// Puts `text` in place of all that an input holds, as if it was typed, if a person could type there. The platform must also reset its input method if that ended a composition.
     pub fn set_text(&mut self, id: NodeId, text: String) {
-        self.change(id, |e| {
+        self.write(id, |e| {
             e.apply(Edit::SelectAll);
             e.apply(Edit::Paste(text));
         });

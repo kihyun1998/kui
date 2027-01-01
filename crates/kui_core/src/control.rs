@@ -54,6 +54,7 @@ pub(crate) struct Feel {
     pub on: f32,
     pub hover: f32,
     pub press: f32,
+    pub off: f32,
     pub ringed: bool,
 }
 
@@ -104,12 +105,13 @@ pub(crate) fn paint_toggle(brush: &mut Brush, toggle: &Toggle, lines: &[String],
     };
     let step = LABEL.size * LINE_HEIGHT;
     let first = r.y + (r.h - step * (lines.len() as f32 - 1.0)) / 2.0;
+    let ink = theme.text.mix(theme.muted, feel.off);
     for (i, line) in lines.iter().enumerate() {
-        brush.line(line, LABEL, theme.text, x, first + step * i as f32);
+        brush.line(line, LABEL, ink, x, first + step * i as f32);
     }
     let mark = brush.snap(toggle.kind.mark(r));
     let on = feel.on.clamp(0.0, 1.0);
-    let outline = theme.control_outline.mix(theme.text, feel.hover * 0.6).mix(theme.accent, on);
+    let outline = theme.control_outline.mix(theme.text, feel.hover * 0.6).mix(theme.accent, on).mix(theme.input_outline_hovered.mix(theme.disabled_fill(1.0), on), feel.off);
     match toggle.kind {
         ToggleKind::Checkbox => paint_box(brush, mark, Feel { on, ..feel }, outline, theme, ground),
         ToggleKind::Switch => paint_track(brush, mark, Feel { on, ..feel }, outline, theme),
@@ -119,22 +121,30 @@ pub(crate) fn paint_toggle(brush: &mut Brush, toggle: &Toggle, lines: &[String],
 fn paint_box(brush: &mut Brush, r: Rect, feel: Feel, outline: Color, theme: &Theme, ground: Color) {
     let shrunk = |scale: f32| r.inset(BOX * (1.0 - scale) / 2.0, BOX * (1.0 - scale) / 2.0);
     let pressed = 1.0 - 0.07 * feel.press;
-    brush.scene.outlined(shrunk(pressed), BOX_RADIUS, OUTLINE, outline, ground);
+    brush.scene.outlined(shrunk(pressed), BOX_RADIUS, OUTLINE, outline, ground.mix(theme.disabled_fill(feel.on), feel.off));
     if feel.on > 0.0 {
-        brush.scene.rect(shrunk(pressed * (0.82 + 0.18 * feel.on)), BOX_RADIUS, theme.accent.alpha((feel.on * 2.5).min(1.0)));
-        brush.tick(r, feel.on, theme.on_accent.alpha((feel.on * 6.0).min(1.0)));
+        brush.scene.rect(shrunk(pressed * (0.82 + 0.18 * feel.on)), BOX_RADIUS, theme.accent.mix(theme.disabled_fill(1.0), feel.off).alpha((feel.on * 2.5).min(1.0)));
+        brush.tick(r, feel.on, theme.on_accent.mix(theme.surface, feel.off).alpha((feel.on * 6.0).min(1.0)));
     }
 }
 
 fn paint_track(brush: &mut Brush, r: Rect, feel: Feel, outline: Color, theme: &Theme) {
-    brush.scene.outlined(r, r.h / 2.0, OUTLINE, outline, theme.border.mix(theme.accent, feel.on));
+    let fill = theme.border.mix(theme.accent, feel.on).mix(theme.disabled_fill(feel.on), feel.off);
+    brush.scene.outlined(r, r.h / 2.0, OUTLINE, outline, fill);
     let stretch = KNOB_STRETCH * feel.press;
     let x = r.x + KNOB_MARGIN + feel.on * (KNOB - stretch);
     let knob = Rect { x, y: r.y + KNOB_MARGIN, w: KNOB + stretch, h: KNOB };
-    let radius = KNOB / 2.0;
-    brush.scene.shadow(Rect { y: knob.y + 3.0, ..knob }, radius, 7.0, theme.shadow.alpha(0.1));
-    brush.scene.shadow(Rect { y: knob.y + 1.0, ..knob }, radius, 2.0, theme.shadow.alpha(0.2));
-    brush.scene.outlined(knob.inset(-0.5, -0.5), radius + 0.5, 0.5, theme.shadow.alpha(0.12), theme.on_accent);
+    let (radius, raised) = (KNOB / 2.0, 1.0 - feel.off);
+    brush.scene.shadow(Rect { y: knob.y + 3.0, ..knob }, radius, 7.0, theme.shadow.alpha(0.1 * raised));
+    brush.scene.shadow(Rect { y: knob.y + 1.0, ..knob }, radius, 2.0, theme.shadow.alpha(0.2 * raised));
+    brush.scene.outlined(knob.inset(-0.5, -0.5), radius + 0.5, 0.5, theme.shadow.alpha(0.12 * raised), theme.on_accent.mix(theme.surface, feel.off));
+}
+
+pub(crate) struct RowFeel {
+    pub marker: [f32; 2],
+    pub off: Vec<f32>,
+    pub ringed: bool,
+    pub reached: Option<usize>,
 }
 
 /// The tabs of a list from left to right, each with its start inside the list and its width.
@@ -213,28 +223,34 @@ impl TabRow {
         Some(Grip::new(x, marker_x + marker_w / 2.0, 1.0, within))
     }
 
-    /// The tab a marker goes on to when it is let go around `middle` with `speed`, that of its start and its width.
-    pub fn lands_on(&self, middle: f32, speed: [f32; 2]) -> usize {
+    /// The tab a marker goes on to when it is let go around `middle` with `speed`, that of its start and its width,
+    /// out of those that are `usable`.
+    pub fn lands_on(&self, middle: f32, speed: [f32; 2], usable: impl Fn(usize) -> bool) -> Option<usize> {
         const THROW: f32 = 0.08;
         let to = middle + (speed[0] + speed[1] / 2.0) * THROW;
         let away = |m: &(usize, f32)| (m.1 - to).abs();
-        self.middles().enumerate().min_by(|a, b| away(a).total_cmp(&away(b))).map_or(0, |(i, _)| i)
+        self.middles().enumerate().filter(|(i, _)| usable(*i)).min_by(|a, b| away(a).total_cmp(&away(b))).map(|(i, _)| i)
     }
 }
 
-pub(crate) fn paint_tabs(brush: &mut Brush, list: &TabList, row: &TabRow, r: Rect, marker: [f32; 2], ringed: bool, theme: &Theme) {
+pub(crate) fn paint_tabs(brush: &mut Brush, list: &TabList, row: &TabRow, r: Rect, feel: RowFeel, theme: &Theme) {
     let r = brush.snap(r);
     brush.scene.outlined(r, TAB_RADIUS + LIST_PADDING, 1.0, theme.border.over(theme.well), theme.well);
-    let Some([start, w]) = row.squeeze(marker) else { return };
+    let Some([start, w]) = row.squeeze(feel.marker) else { return };
     let body = Rect { x: r.x + start, y: r.y + LIST_PADDING, w, h: TAB_HEIGHT };
-    if ringed {
+    let reached = feel.reached.and_then(|i| row.marker_on(i));
+    if feel.ringed && reached.is_none() {
         brush.scene.ring(body, TAB_RADIUS, theme.accent, theme.well);
     }
     brush.scene.shadow(Rect { y: body.y + 1.0, ..body }, TAB_RADIUS, 2.0, theme.shadow.alpha(0.07));
     brush.scene.outlined(body.inset(-1.0, -1.0), TAB_RADIUS + 1.0, 1.0, theme.border.over(theme.well), theme.surface);
+    if let Some([x, w]) = reached.filter(|_| feel.ringed) {
+        brush.scene.ring(Rect { x: r.x + x, w, ..body }, TAB_RADIUS, theme.accent, theme.well);
+    }
     let position = row.position(start + w / 2.0);
-    for (i, (name, [x, _])) in list.names.iter().zip(&row.0).enumerate() {
+    for (i, (tab, [x, _])) in list.names.iter().zip(&row.0).enumerate() {
         let near = (1.0 - (position - i as f32).abs()).max(0.0);
-        brush.line(name, LABEL, theme.secondary.mix(theme.accent_text, near), r.x + x + TAB_PADDING, r.y + r.h / 2.0);
+        let ink = theme.secondary.mix(theme.accent_text, near).mix(theme.muted, feel.off[i]);
+        brush.line(&tab.name, LABEL, ink, r.x + x + TAB_PADDING, r.y + r.h / 2.0);
     }
 }

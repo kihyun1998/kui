@@ -1,11 +1,8 @@
 mod screen;
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::Cell;
 
-use kui_core::{Boundary, Clipboard, Cx, DoubleClick, Edit, EditWords, Key, Rect, Role, State, Theme, Ui, View, button, column, component, dialog, input, item, menu, themed};
+use kui_core::{Boundary, Cx, DoubleClick, Edit, EditWords, Key, Rect, Role, State, Theme, Ui, View, button, column, component, dialog, input, item, menu, themed};
 use screen::*;
 
 fn field(first: &'static str) -> (Ui, State<String>, Heard<String>) {
@@ -376,27 +373,9 @@ fn a_press_elsewhere_or_with_shift_is_no_part_of_a_double_click() {
     }
 }
 
-#[derive(Clone, Default)]
-struct Board(Rc<RefCell<Option<String>>>);
-
-impl Clipboard for Board {
-    fn text(&mut self) -> Option<String> {
-        self.0.borrow().clone()
-    }
-
-    fn set_text(&mut self, text: &str) -> bool {
-        *self.0.borrow_mut() = Some(text.into());
-        true
-    }
-
-    fn has_text(&mut self) -> bool {
-        self.0.borrow().is_some()
-    }
-}
-
 fn with_board(value: &'static str, copied: Option<&str>) -> (Ui, Board) {
     let (mut ui, ..) = field(value);
-    let board = Board(Rc::new(RefCell::new(copied.map(Into::into))));
+    let board = copied.map_or_else(Board::default, Board::with);
     ui.set_clipboard(board.clone());
     (ui, board)
 }
@@ -432,13 +411,13 @@ fn the_keys_cut_copy_and_paste_through_the_clipboard() {
     ui.cut();
     ui.copy();
     ui.paste();
-    assert_eq!((text(&ui).as_str(), board.0.borrow().as_deref()), ("hello world", None), "nothing is selected and nothing copied");
+    assert_eq!((text(&ui).as_str(), board.copied().as_deref()), ("hello world", None), "nothing is selected and nothing copied");
     select(&mut ui, 0..5);
     ui.copy();
-    assert_eq!((text(&ui).as_str(), board.0.borrow().as_deref()), ("hello world", Some("hello")));
+    assert_eq!((text(&ui).as_str(), board.copied().as_deref()), ("hello world", Some("hello")));
     select(&mut ui, 5..11);
     ui.cut();
-    assert_eq!((text(&ui).as_str(), board.0.borrow().as_deref()), ("hello", Some(" world")));
+    assert_eq!((text(&ui).as_str(), board.copied().as_deref()), ("hello", Some(" world")));
     ui.paste();
     ui.paste();
     ui.frame(0.0);
@@ -478,7 +457,7 @@ fn choosing_does_it_closes_the_menu_and_leaves_the_keyboard_in_the_input() {
             select(&mut ui, 0..5);
             right_click(&mut ui, 1, false);
             if by_pointer { click(&mut ui, name) } else { choose(&mut ui, name) }
-            assert_eq!((text(&ui).as_str(), ui.selected_text(), board.0.borrow().as_deref()), (left, selected, Some(copied)), "{name}");
+            assert_eq!((text(&ui).as_str(), ui.selected_text(), board.copied().as_deref()), (left, selected, Some(copied)), "{name}");
             assert_eq!((role(&ui, Role::Menu), ui.focused()), (None, Some(find(&ui, "i").id)), "{name}");
             type_in(&mut ui, "y");
             assert!(text(&ui).contains('y'), "typing goes on in the input");
@@ -501,7 +480,7 @@ fn escape_tab_and_a_press_outside_close_the_menu_and_change_nothing() {
         close(&mut ui);
         ui.frame(0.0);
         assert_eq!((role(&ui, Role::Menu), ui.focused(), ui.selected_text()), (None, Some(find(&ui, "i").id), Some("hello")), "way {i}");
-        assert_eq!((text(&ui).as_str(), board.0.borrow().as_deref()), ("hello world", Some("x")));
+        assert_eq!((text(&ui).as_str(), board.copied().as_deref()), ("hello world", Some("x")));
         assert!(right_click(&mut ui, 1, false) && items(&ui).len() == 4, "it opens again");
     }
 }
@@ -554,7 +533,7 @@ fn a_right_click_keeps_the_syllable_that_was_composed() {
 #[test]
 fn a_right_click_on_anything_else_does_nothing() {
     let mut ui = screen(component(|_: &mut Cx| column((input("i", "hello"), menu("m", [item("a")]), dialog("d", "t").buttons(button("no")).on_dismiss(|| panic!("the dialog stays"))))));
-    ui.set_clipboard(Board(Rc::new(RefCell::new(Some("x".into())))));
+    ui.set_clipboard(Board::with("x"));
     let [behind, no] = ["i", "no"].map(|name| find(&ui, name).rect);
     for r in [behind, no, Rect { x: 395.0, y: 295.0, w: 0.0, h: 0.0 }] {
         assert!(!ui.open_edit_menu(r.x + 2.0, r.y + 2.0, false));
@@ -675,7 +654,7 @@ const EDGE: kui_core::Color = RED;
 fn placed(top: f32) -> Ui {
     let theme = Theme { border: EDGE, ..Theme::light() };
     let mut ui = screen(themed(theme, column((boxed(kui_core::Color::WHITE, 10.0, top), input("i", "hello").width(400.0)))));
-    ui.set_clipboard(Board(Rc::new(RefCell::new(Some("x".into())))));
+    ui.set_clipboard(Board::with("x"));
     ui
 }
 
@@ -743,7 +722,7 @@ fn an_input_that_goes_away_takes_its_menu_along() {
 #[test]
 fn the_menu_stays_open_while_the_app_draws_again() {
     let (mut ui, other, _) = with_state(0u32, |other| column((input("i", "hello"), button(format!("b{other}")))).into_element());
-    ui.set_clipboard(Board(Rc::new(RefCell::new(Some("x".into())))));
+    ui.set_clipboard(Board::with("x"));
     right_click(&mut ui, 1, false);
     other.set(1);
     ui.frame(0.0);

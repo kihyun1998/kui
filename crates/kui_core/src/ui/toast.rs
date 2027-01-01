@@ -67,7 +67,7 @@ impl Ui {
         for (i, id) in self.toaster.back_to_front() {
             let (grown, opacity) = self.toaster.drawn(i, self.nodes[&id].rect);
             self.scene.begin_layer(opacity);
-            self.paint(id, &Around { theme: theme.clone(), ground: theme.background, opacity, shift: [0.0; 2], slide: [0.0; 2], grown: Some(grown) });
+            self.paint(id, &Around { theme: theme.clone(), ground: theme.background, opacity, shift: [0.0; 2], slide: [0.0; 2], greyed: None, grown: Some(grown) });
         }
         self.scene.begin_layer(1.0);
     }

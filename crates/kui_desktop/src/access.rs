@@ -146,6 +146,12 @@ fn item(s: &Semantics, kind: Kind) -> Node {
         node.set_has_popup(HasPopup::Menu);
         node.set_expanded(open);
     }
+    if s.disabled {
+        node.set_disabled();
+    }
+    if s.read_only {
+        node.set_read_only();
+    }
     match (s.role, s.on) {
         (Role::Tab, Some(on)) => node.set_selected(on),
         (_, Some(on)) => node.set_toggled(on.into()),
@@ -160,15 +166,19 @@ fn item(s: &Semantics, kind: Kind) -> Node {
             if !s.placeholder.is_empty() {
                 node.set_placeholder(s.placeholder.as_str());
             }
-            node.add_action(Action::SetValue);
-            node.add_action(Action::SetTextSelection);
+            if !s.disabled && !s.read_only {
+                node.add_action(Action::SetValue);
+            }
+            if !s.disabled {
+                node.add_action(Action::SetTextSelection);
+            }
         }
         _ => {}
     }
-    if matches!(s.role, Role::Button | Role::Checkbox | Role::Switch | Role::Tab | Role::MenuItem) {
+    if !s.disabled && matches!(s.role, Role::Button | Role::Checkbox | Role::Switch | Role::Tab | Role::MenuItem) {
         node.add_action(Action::Click);
     }
-    if s.stop || matches!(s.role, Role::Button | Role::MenuItem) {
+    if s.stop || s.role == Role::MenuItem || s.role == Role::Button && !s.disabled {
         node.add_action(Action::Focus);
     }
     node
@@ -204,4 +214,54 @@ fn text_run(held: &InputText, pieces: &[Piece], field: Rect) -> Node {
     node.set_character_positions(pieces.iter().map(|p| p.x).collect::<Vec<_>>());
     node.set_character_widths(pieces.iter().map(|p| p.width).collect::<Vec<_>>());
     node
+}
+
+#[cfg(test)]
+mod tests {
+    use kui_core::{Element, View, button, checkbox, column, input, switch, tab, tabs};
+
+    use super::*;
+
+    fn told(root: Element) -> Vec<Node> {
+        let mut ui = Ui::new(root, vec![include_bytes!("../../../assets/fonts/KuiSans-counter.ttf").to_vec()]);
+        ui.resize(400.0, 400.0, 2.0);
+        ui.frame(0.0);
+        describe(&mut ui, 2.0).nodes.into_iter().map(|(_, node)| node).collect()
+    }
+
+    fn called<'a>(nodes: &'a [Node], label: &str) -> &'a Node {
+        nodes.iter().find(|node| node.label() == Some(label)).expect(label)
+    }
+
+    #[test]
+    fn what_is_disabled_is_marked_and_offers_no_press() {
+        for disabled in [false, true] {
+            let nodes = told(
+                column((
+                    button("button").disabled(disabled),
+                    checkbox("checkbox", true).disabled(disabled),
+                    switch("switch", false).disabled(disabled),
+                    input("input", "text").disabled(disabled),
+                    tabs("tabs", [tab("first"), tab("second").disabled(disabled)], 0, |_| "panel"),
+                ))
+                .into_element(),
+            );
+            for name in ["button", "checkbox", "switch", "second"] {
+                let node = called(&nodes, name);
+                assert_eq!((node.is_disabled(), node.supports_action(Action::Click)), (disabled, !disabled), "{name}");
+            }
+            let field = called(&nodes, "input");
+            assert_eq!((field.is_disabled(), field.supports_action(Action::SetValue), field.is_read_only()), (disabled, !disabled, false));
+            assert!(!called(&nodes, "first").is_disabled());
+        }
+    }
+
+    #[test]
+    fn a_read_only_input_is_marked_and_its_text_can_be_read_and_selected() {
+        let nodes = told(input("address", "text").read_only(true).into_element());
+        let field = called(&nodes, "address");
+        assert!(field.is_read_only() && !field.is_disabled());
+        assert_eq!((field.supports_action(Action::SetValue), field.supports_action(Action::SetTextSelection)), (false, true));
+        assert!(nodes.iter().any(|node| node.role() == Kind::TextRun && node.value() == Some("text")));
+    }
 }

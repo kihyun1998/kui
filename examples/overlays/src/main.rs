@@ -37,7 +37,7 @@ pub fn overlays(cx: &mut Cx) -> impl View {
 
     let sorting = menu("정렬", ORDERS.into_iter().enumerate().map(|(i, name)| item(name).chosen(i == order.get()).on_choose(move || order.set(i))));
     let line = |name: &'static str| item(name).on_choose(move || done.set(name));
-    let more = menu("더 보기", [line("새 이슈").shortcut("Ctrl+N"), line("복제").shortcut("Ctrl+D"), line("이름이 길어서 한 줄에 다 들어가지 않는 메뉴 항목")]);
+    let more = menu("더 보기", [line("새 이슈").shortcut("Ctrl+N"), line("복제").shortcut("Ctrl+D"), line("이름이 길어서 한 줄에 다 들어가지 않는 메뉴 항목"), line("옮기기").disabled(true)]);
     let menus = card((
         heading("Dropdown menu"),
         row((sorting, more)).gap(8.0),

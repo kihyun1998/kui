@@ -144,6 +144,20 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     }));
     then(SETTLE, Box::new(|h, s| {
         s.ok("a click chooses", !h.shows(Role::Menu) && h.texts(Role::Text).iter().any(|t| t == "고른 순서: 이름순"));
+        h.press("더 보기", 0);
+    }));
+    then(SETTLE, Box::new(|h, _| h.key(END)));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("the keys reach a disabled item", h.focused().is_some_and(|f| f.label == "옮기기" && f.disabled));
+        h.key(ENTER);
+        let (x, y) = middle(h.find(Role::MenuItem, "옮기기"));
+        h.click(x, y);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("neither Enter nor a click chooses it", h.shows(Role::Menu) && h.texts(Role::Text).iter().any(|t| t == "아직 아무것도 하지 않았습니다"));
+        h.key(ESCAPE);
+    }));
+    then(SETTLE, Box::new(|h, _| {
         hover(h, "저장");
     }));
     then(Duration::from_millis(200), Box::new(|h, s| s.ok("a tooltip waits", !h.shows(Role::Tooltip))));

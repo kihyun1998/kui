@@ -4,7 +4,7 @@ use crate::{
     brush::{Brush, snap},
     clicks::{Clicks, DoubleClick},
     clipboard::Clipboard,
-    control::{Feel, Grip, LABEL, TabRow, knob_lands_on, paint_tabs, paint_toggle},
+    control::{Feel, Grip, LABEL, RowFeel, TabRow, knob_lands_on, paint_tabs, paint_toggle},
     edit::{Edit, Editor, floor_boundary},
     edit_menu::EditWords,
     motion::{Animation, Around, Inside, Spot, Travel},
@@ -89,6 +89,10 @@ pub struct Semantics {
     pub container: Option<NodeId>,
     /// Whether a modal layer keeps the pointer and the keyboard away from it.
     pub inert: bool,
+    /// Whether it cannot be used for now.
+    pub disabled: bool,
+    /// Whether an input can be read and not changed.
+    pub read_only: bool,
     /// Whether Tab stops at it, unless it is `inert`.
     pub stop: bool,
     /// For [`Role::Scroll`] and [`Role::List`] only.
@@ -147,6 +151,8 @@ impl Semantics {
             description: String::new(),
             container: None,
             inert: false,
+            disabled: false,
+            read_only: false,
             stop: false,
             scroll: ScrollState::default(),
         }
@@ -210,10 +216,25 @@ impl Node {
             Content::Themed(theme) => spot.theme = theme.clone(),
             _ => {}
         }
+        self.animation.off.to([f32::from(u8::from(self.is_disabled()))], true);
         if is_control(self) {
             self.animation.palette.to(&spot.theme, recolors);
         }
         spot
+    }
+
+    fn is_writable(&self) -> bool {
+        matches!(&self.content, Content::Input { view, .. } if view.is_writable())
+    }
+
+    fn is_disabled(&self) -> bool {
+        match &self.content {
+            Content::Flex(Flex { press: Some(press), .. }) => press.disabled,
+            Content::Toggle { view, .. } => view.disabled,
+            Content::Input { view, .. } => view.disabled,
+            Content::Tab { disabled } => *disabled,
+            _ => false,
+        }
     }
 
     /// Puts the part of a control that is dragged where the pointer has it. Reports whether that still changes.
@@ -261,7 +282,9 @@ enum Content {
         /// Whether it has fewer names than when it was last placed.
         names_went: bool,
     },
-    Tab,
+    Tab {
+        disabled: bool,
+    },
     TabPanel(String),
     Input {
         view: view::Input,
@@ -361,7 +384,6 @@ struct Share {
 const INPUT_WIDTH: f32 = 280.0;
 const INPUT_FONT: Style = Style { size: FONT_SIZE, weight: Weight::Regular };
 const INPUT_HEIGHT: f32 = 40.0;
-const INPUT_PADDING: f32 = 12.0;
 /// How round the mark around a tab panel with the keyboard is, before the space between them.
 const PANEL_RADIUS: f32 = 2.0;
 /// How much of its size a button loses while it is pressed.
@@ -388,6 +410,7 @@ pub struct Ui {
     pressed: Option<NodeId>,
     focused: Option<NodeId>,
     focus_ring: bool,
+    reached_tab: Option<NodeId>,
     active: bool,
     caret_since: Option<f64>,
     caret_shown: bool,
@@ -445,6 +468,7 @@ impl Ui {
             pressed: None,
             focused: None,
             focus_ring: false,
+            reached_tab: None,
             active: true,
             caret_since: None,
             caret_shown: false,
@@ -534,7 +558,7 @@ impl Ui {
         for _attempt in 0..2 {
             let epoch = self.text.atlas_epoch;
             self.scene.clear();
-            self.paint(root, &Around { theme: Rc::default(), ground: theme.background, opacity: 1.0, shift: [0.0; 2], slide: [0.0; 2], grown: None });
+            self.paint(root, &Around { theme: Rc::default(), ground: theme.background, opacity: 1.0, shift: [0.0; 2], slide: [0.0; 2], greyed: None, grown: None });
             for i in 0..self.drawn_layers.len() {
                 self.paint_layer(i);
             }
@@ -563,7 +587,7 @@ impl Ui {
     }
 
     fn blink(&mut self, now: f64) {
-        let typing = self.active && self.focused.is_some_and(|id| self.is_input(id));
+        let typing = self.active && self.accepts_text();
         if !typing {
             (self.caret_since, self.caret_shown) = (None, false);
             return;
@@ -582,6 +606,10 @@ impl Ui {
 
     fn is_input(&self, id: NodeId) -> bool {
         matches!(self.nodes.get(&id), Some(Node { content: Content::Input { .. }, .. }))
+    }
+
+    fn is_disabled(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(Node::is_disabled)
     }
 
     fn depth(&self, mut id: NodeId) -> usize {
@@ -645,7 +673,7 @@ impl Ui {
                 let tabs = view.children();
                 (Content::TabList { view, row: TabRow::default(), names_went: false }, tabs, false)
             }
-            Kind::Tab => (Content::Tab, Vec::new(), false),
+            Kind::Tab { disabled } => (Content::Tab { disabled }, Vec::new(), false),
             Kind::TabPanel(name, child) => (Content::TabPanel(name), vec![*child], false),
             Kind::Themed(theme, child) => (Content::Themed(theme), vec![*child], false),
             Kind::Scroll(mut view) => {
@@ -767,7 +795,7 @@ impl Ui {
             && match (&node.content, &element.kind) {
                 (Content::Text { .. }, Kind::Text(_)) | (Content::Input { .. }, Kind::Input(_)) | (Content::Themed(_), Kind::Themed(..)) => true,
                 (Content::Scroll { .. }, Kind::Scroll(_)) | (Content::List { .. }, Kind::List(_)) => true,
-                (Content::TabList { .. }, Kind::TabList(_)) | (Content::Tab, Kind::Tab) | (Content::TabPanel(_), Kind::TabPanel(..)) => true,
+                (Content::TabList { .. }, Kind::TabList(_)) | (Content::Tab { .. }, Kind::Tab { .. }) | (Content::TabPanel(_), Kind::TabPanel(..)) => true,
                 (Content::Mark { .. }, Kind::Mark(..)) => true,
                 (Content::Toggle { view: old, .. }, Kind::Toggle(new)) => old.kind == new.kind,
                 (Content::Layer(old), Kind::Layer(new)) => old.modal == new.modal && old.kind == new.kind,
@@ -811,6 +839,8 @@ impl Ui {
 
     fn update(&mut self, id: NodeId, element: Element) {
         let node = self.nodes.get_mut(&id).expect("mounted");
+        let was_disabled = node.is_disabled();
+        let was_writable = node.is_writable();
         (node.look, node.tooltip) = (element.look, element.tooltip);
         match (&mut node.content, element.kind) {
             (Content::Text { view, .. }, Kind::Text(new)) => *view = new,
@@ -824,6 +854,9 @@ impl Ui {
                     editor.replace_text(&new.value);
                 }
                 *view = new;
+                if !view.is_writable() {
+                    editor.finish_composing();
+                }
             }
             (Content::Toggle { view, on, .. }, Kind::Toggle(new)) => {
                 if new.on_change.is_some() || new.on != view.on {
@@ -840,8 +873,10 @@ impl Ui {
                 let tabs = new.children();
                 *view = new;
                 self.reconcile(id, 0, tabs);
+                let chosen = self.chosen_tab(id);
+                self.focus_moved |= self.focused == Some(id) && self.reached_tab.take_if(|tab| !self.nodes.contains_key(tab) || Some(*tab) == chosen).is_some();
             }
-            (Content::Tab, Kind::Tab) => {}
+            (Content::Tab { disabled }, Kind::Tab { disabled: new }) => *disabled = new,
             (Content::Mark { mark, side, color }, Kind::Mark(new, long, paint)) => (*mark, *side, *color) = (new, long, paint),
             (Content::TabPanel(name), Kind::TabPanel(new, child)) => {
                 *name = new;
@@ -868,6 +903,28 @@ impl Ui {
                 self.run(id);
             }
             _ => unreachable!("`matches` compared the kinds"),
+        }
+        if was_writable && !self.is_writable(id) {
+            self.close_edit_menu(id);
+        }
+        if !was_disabled && self.is_disabled(id) {
+            self.stop_using(id);
+        }
+    }
+
+    fn stop_using(&mut self, id: NodeId) {
+        self.pressed.take_if(|pressed| *pressed == id);
+        let held = match self.tab_list(id) {
+            Some(list) => matches!(&self.nodes[&list].content, Content::TabList { view, .. } if view.names.get(view.chosen).is_some_and(|tab| tab.disabled)).then_some(list),
+            None => Some(id),
+        };
+        if let Some((held, _)) = self.grip.take_if(|(grip, _)| Some(*grip) == held) {
+            let Animation { on, marker, .. } = &mut self.nodes.get_mut(&held).expect("mounted").animation;
+            on.let_go();
+            marker.let_go();
+        }
+        if self.is_input(id) {
+            self.close_edit_menu(id);
         }
     }
 
@@ -901,7 +958,7 @@ impl Ui {
             Content::Scroll { view, .. } => scrolls(view.height),
             Content::List { view, .. } => scrolls(view.height),
             Content::Component { .. } | Content::Themed(_) | Content::TabPanel(_) => node.children.first().map_or(Claim::Fixed, |c| self.claim(*c, along)),
-            Content::Layer(_) | Content::TabList { .. } | Content::Tab | Content::Mark { .. } => Claim::Fixed,
+            Content::Layer(_) | Content::TabList { .. } | Content::Tab { .. } | Content::Mark { .. } => Claim::Fixed,
         }
     }
 
@@ -1075,7 +1132,7 @@ impl Ui {
                 room.fit(view.kind.size_around(size))
             }
             Content::TabList { view, row, .. } => {
-                *row = TabRow::new(view.names.iter().map(|name| self.text.run(name, LABEL).width));
+                *row = TabRow::new(view.names.iter().map(|tab| self.text.run(&tab.name, LABEL).width));
                 let size = row.size();
                 let tabs: Vec<_> = node.children.iter().enumerate().map(|(i, tab)| (*tab, row.tab_size(i))).collect();
                 for (tab, size) in tabs {
@@ -1083,7 +1140,7 @@ impl Ui {
                 }
                 size
             }
-            Content::Tab => room.most,
+            Content::Tab { .. } => room.most,
             Content::Mark { side, .. } => [*side; 2],
             Content::Input { view, editor, scroll, native } => {
                 if view.on_change.is_some() && editor.composing.is_none() && editor.text != view.value {
@@ -1093,7 +1150,7 @@ impl Ui {
                 size[0] = view.width.map_or(size[0], |w| w.min(max_w));
                 if !*native && !room.size_only {
                     let run = self.text.run(&editor.text, INPUT_FONT);
-                    let (room, caret) = ((size[0] - 2.0 * INPUT_PADDING - CARET_WIDTH).max(0.0), run.x_at(editor.caret));
+                    let (room, caret) = ((size[0] - 2.0 * view.padding() - CARET_WIDTH).max(0.0), run.x_at(editor.caret));
                     *scroll = scroll.clamp((caret - room).max(0.0), caret).min((run.width - room).max(0.0));
                 }
                 size
@@ -1286,14 +1343,14 @@ impl Ui {
     /// Moves everything on by `dt`, and what a hand drags by the time that has `passed`.
     fn animate(&mut self, dt: f32, passed: f32) {
         let held = self.grip.and_then(|(id, grip)| Some((id, grip.at?)));
-        let aimed = self.focused.map(|id| &self.nodes[&id]).and_then(|item| {
+        let aimed = self.focused.map(|id| &self.nodes[&id]).filter(|item| !item.is_disabled()).and_then(|item| {
             let list = item.parent?;
             Some((list, [item.rect.y - self.nodes[&list].rect.y, item.rect.h]))
         });
         let typed_in = self.typed_in();
         for (id, node) in &mut self.nodes {
             let held = held.filter(|(h, _)| h == id).map(|(_, at)| at);
-            node.animation.hover.target = f32::from(u8::from(self.hovered == Some(*id)));
+            node.animation.hover.target = f32::from(u8::from(self.hovered == Some(*id) && !node.is_disabled()));
             node.animation.press.target = f32::from(u8::from(held.is_some() || self.pressed == Some(*id) && self.hovered == Some(*id)));
             self.animating |= held.is_some_and(|at| node.hold(at, passed));
             if let Content::Input { .. } = node.content {
@@ -1337,17 +1394,17 @@ impl Ui {
         self.scene.opacity = inner.opacity;
         let theme = &node.animation.palette.drawn(&inner.theme);
         let rect = node.animation.drawn_rect(node.rect, inner.shift);
-        let ringed = self.focused == Some(id) && self.focus_ring && self.menu_of(id).is_none();
+        let ringed = self.focused == Some(id) && self.focus_ring;
         let mut clip = None;
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         match &node.content {
-            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab => {}
+            Content::Component { .. } | Content::Layer(_) | Content::Themed(_) | Content::Tab { .. } => {}
             Content::TabPanel(_) if ringed => brush.scene.ring(brush.snap(rect), PANEL_RADIUS, theme.accent, inner.ground),
             Content::TabPanel(_) => {}
             Content::Scroll { .. } | Content::List { .. } => clip = Some(brush.scene.narrow(brush.snap(rect))),
             Content::Text { view, lines } => {
                 let step = view.size * LINE_HEIGHT;
-                let ink = node.animation.fill.drawn();
+                let ink = inner.ink(node.animation.fill.drawn());
                 for (i, line) in lines.iter().enumerate() {
                     let top = rect.y + step * i as f32;
                     if !brush.scene.shows(top - step, top + 2.0 * step) {
@@ -1356,14 +1413,17 @@ impl Ui {
                     brush.line(line, view.style(), ink, rect.x, rect.y + step * (i as f32 + 0.5));
                 }
             }
-            Content::Mark { mark, .. } => brush.mark(*mark, brush.snap(rect), node.animation.fill.drawn()),
+            Content::Mark { mark, .. } => brush.mark(*mark, brush.snap(rect), inner.ink(node.animation.fill.drawn())),
             Content::Toggle { view, lines, .. } => {
-                let Animation { on, hover, press, .. } = &node.animation;
-                let feel = Feel { on: on.drawn()[0], hover: hover.value, press: press.value, ringed };
+                let Animation { on, hover, press, off, .. } = &node.animation;
+                let feel = Feel { on: on.drawn()[0], hover: hover.value, press: press.value, off: off.drawn()[0], ringed };
                 paint_toggle(&mut brush, view, lines, rect, feel, theme, inner.ground);
             }
             Content::TabList { view, row, .. } => {
-                paint_tabs(&mut brush, view, row, rect, node.animation.marker.drawn(), ringed, theme);
+                let off = node.children.iter().map(|tab| self.nodes[tab].animation.off.drawn()[0]).collect();
+                let reached = node.children.iter().position(|tab| self.reached_tab == Some(*tab));
+                let feel = RowFeel { marker: node.animation.marker.drawn(), off, ringed, reached };
+                paint_tabs(&mut brush, view, row, rect, feel, theme);
             }
             Content::Input { .. } => self.paint_input(id, rect, theme),
             Content::Flex(_) => clip = self.paint_flex(id, rect, ringed, theme, &mut inner),
@@ -1384,16 +1444,26 @@ impl Ui {
         let Content::Flex(flex) = &node.content else { return None };
         let grown = inner.grown.take();
         let brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
-        let (radius, mut fill, outline) = (flex.radius.size(theme), node.animation.fill.drawn(), node.animation.outline.drawn());
+        let (radius, mut fill, mut outline) = (flex.radius.size(theme), node.animation.fill.drawn(), node.animation.outline.drawn());
         let rect = grown.map_or(rect, |g| g.body);
         let mut body = brush.snap(rect);
-        if let Some(Press { hovered: (tint, most), .. }) = &flex.press {
-            if ringed {
+        if let Some(Press { kind, hovered: (tint, most), disabled, greyed, .. }) = &flex.press {
+            if matches!(kind, PressKind::MenuItem { .. }) {
+                if ringed && *disabled {
+                    brush.scene.outlined(body, HIGHLIGHT_RADIUS, 1.0, theme.input_outline, inner.ground);
+                }
+            } else if ringed {
                 brush.scene.ring(body, radius, theme.accent, inner.ground);
             }
             let shrink = PRESSED_IN * node.animation.press.value / 2.0;
             body = body.inset(body.w * shrink, body.h * shrink);
             fill = fill.mix(tint.color(theme).alpha(fill.0[3]), node.animation.hover.value * most);
+            let off = node.animation.off.drawn()[0];
+            inner.greyed = Some((theme.muted, off));
+            if let Some(greyed) = greyed.filter(|_| off > 0.0) {
+                fill = fill.mix(greyed(theme), off);
+                outline = theme.input_outline.alpha(theme.input_outline.0[3] * off);
+            }
         }
         if flex.raised {
             brush.scene.shadow(Rect { y: body.y + 16.0, ..body }.inset(22.0, 22.0), (radius - 22.0).max(0.0), 40.0, theme.shadow.alpha(0.2));
@@ -1608,30 +1678,36 @@ impl Ui {
         let Content::Input { view, editor, scroll, .. } = &node.content else { return };
         let mut brush = Brush { text: &mut self.text, scene: &mut self.scene, scale: self.scale };
         let (body, focus, radius) = (brush.snap(rect), node.animation.on.drawn()[0], theme.control_radius);
-        let band = theme.focus_band * focus;
+        let band = if view.read_only { 0.0 } else { theme.focus_band * focus };
         if band > 0.0 {
             brush.scene.rect(body.inset(-band, -band), radius + band, theme.accent.alpha(0.14));
         }
-        let outline = theme.input_outline.mix(theme.input_outline_hovered, node.animation.hover.value).mix(theme.accent, focus);
-        brush.scene.outlined(body, radius, 1.0 + 0.5 * focus, outline, theme.surface);
+        let off = node.animation.off.drawn()[0];
+        let outline = theme.input_outline.mix(theme.input_outline_hovered, if view.read_only { 0.0 } else { node.animation.hover.value });
+        let outline = outline.mix(theme.border, off).mix(theme.accent, focus);
+        if view.read_only {
+            brush.scene.rect(Rect { y: body.y + body.h - 1.0, h: 1.0, ..body }, 0.0, outline);
+        } else {
+            brush.scene.outlined(body, radius, 1.0 + 0.5 * focus, outline, theme.surface.mix(theme.well, off));
+        }
 
-        let area = body.inset(INPUT_PADDING, 0.0);
+        let area = body.inset(view.padding(), 0.0);
         let (x, middle) = (area.x - scroll, body.y + body.h / 2.0);
         let clip = brush.scene.narrow(Rect { w: area.w + CARET_WIDTH, ..area });
         let run = brush.text.run(&editor.text, INPUT_FONT);
         let span = |r: &Range<usize>| (x + run.x_at(r.start), run.x_at(r.end) - run.x_at(r.start));
         let selection = editor.selection();
-        if is_typed_in && !selection.is_empty() {
+        if is_typed_in && !view.disabled && !selection.is_empty() {
             let (x, w) = span(&selection);
             brush.scene.rect(Rect { x, y: middle - 10.5, w, h: 21.0 }, 0.0, theme.accent.alpha(0.3));
         }
-        let (shown, ink) = if editor.text.is_empty() { (&view.placeholder, theme.muted) } else { (&editor.text, theme.text) };
+        let (shown, ink) = if editor.text.is_empty() { (&view.placeholder, theme.muted.mix(theme.disabled_placeholder(), off)) } else { (&editor.text, theme.text.mix(theme.muted, off)) };
         brush.line(shown, INPUT_FONT, ink, x, middle);
         if let Some(composing) = &editor.composing {
             let (x, w) = span(composing);
             brush.scene.rect(Rect { x, y: middle + 9.5, w, h: 1.5 }, 0.0, theme.text);
         }
-        if self.focused == Some(id) && self.caret_shown && selection.is_empty() {
+        if self.focused == Some(id) && view.is_writable() && self.caret_shown && selection.is_empty() {
             brush.scene.rect(Rect { x: x + run.x_at(editor.caret), y: middle - 9.0, w: CARET_WIDTH, h: 18.0 }, 0.0, theme.accent);
         }
         brush.scene.clip = clip;
@@ -1712,7 +1788,7 @@ impl Ui {
         let node = &self.nodes[&id];
         match &node.content {
             Content::Toggle { view, .. } => Some((id, view.kind.grip(node.rect, x, y, node.animation.on.drawn()[0])?)),
-            Content::Tab => {
+            Content::Tab { .. } => {
                 let list = self.tab_list(id)?;
                 let node = &self.nodes[&list];
                 let Content::TabList { row, .. } = &node.content else { return None };
@@ -1742,9 +1818,11 @@ impl Ui {
                     self.turn(id, to);
                 }
             }
-            Content::TabList { row, .. } => {
-                let to = row.lands_on(at, node.animation.marker.let_go());
-                self.choose(id, to);
+            Content::TabList { view, row, .. } => {
+                let usable = |i: usize| view.names.get(i).is_some_and(|tab| !tab.disabled);
+                if let Some(to) = row.lands_on(at, node.animation.marker.let_go(), usable) {
+                    self.choose(id, to);
+                }
             }
             _ => {}
         }
@@ -1752,7 +1830,7 @@ impl Ui {
 
     fn tab_list(&self, tab: NodeId) -> Option<NodeId> {
         let node = &self.nodes[&tab];
-        node.parent.filter(|_| matches!(node.content, Content::Tab))
+        node.parent.filter(|_| matches!(node.content, Content::Tab { .. }))
     }
 
     fn chosen_tab(&self, list: NodeId) -> Option<NodeId> {
@@ -1761,7 +1839,28 @@ impl Ui {
         node.children.get(view.chosen).copied()
     }
 
+    fn tab_in_reach(&self, list: NodeId) -> Option<NodeId> {
+        self.reached_tab.filter(|tab| self.nodes.get(&list).is_some_and(|node| node.children.contains(tab))).or_else(|| self.chosen_tab(list))
+    }
+
+    fn is_only_reached(&self, tab: NodeId) -> bool {
+        self.is_disabled(tab) && self.tab_list(tab).is_some_and(|list| self.chosen_tab(list) != Some(tab))
+    }
+
+    fn go_to_tab(&mut self, list: NodeId, to: usize) {
+        let tab = self.nodes[&list].children[to];
+        if self.is_only_reached(tab) {
+            self.set_focus(Some(tab), true);
+            (self.focus_moved, self.stale) = (true, true);
+        } else {
+            self.choose(list, to);
+        }
+    }
+
     fn choose(&mut self, list: NodeId, to: usize) {
+        if self.reached_tab.take().is_some() {
+            (self.focus_moved, self.stale) = (true, true);
+        }
         let Some(Node { content: Content::TabList { view, .. }, .. }) = self.nodes.get(&list) else { return };
         if to != view.chosen {
             view.on_choose.clone()(to);
@@ -1769,17 +1868,16 @@ impl Ui {
         }
     }
 
-    /// The tab a key goes to from the chosen one, around the ends.
+    /// The tab a key goes to from the one that has the keyboard, around the ends.
     fn tab_for(&self, list: NodeId, key: Key) -> Option<usize> {
-        let Content::TabList { view, .. } = &self.nodes[&list].content else { return None };
-        let count = view.names.len();
+        let tabs = &self.nodes[&list].children;
+        let (at, count) = (tabs.iter().position(|tab| Some(*tab) == self.tab_in_reach(list))?, tabs.len());
         match key {
-            _ if count == 0 => None,
-            Key::Left => Some((view.chosen + count - 1) % count),
-            Key::Right => Some((view.chosen + 1) % count),
+            Key::Left => Some((at + count - 1) % count),
+            Key::Right => Some((at + 1) % count),
             Key::Home => Some(0),
             Key::End => Some(count - 1),
-            Key::Enter | Key::Space => Some(view.chosen),
+            Key::Enter | Key::Space => Some(at),
             Key::Up | Key::Down | Key::Tab => None,
         }
     }
@@ -1795,7 +1893,7 @@ impl Ui {
         self.pointer_moved(x, y);
         self.clicks.forget();
         self.stale |= self.tooltip.press(self.hovered.and_then(|id| self.explained(id)));
-        self.pressed = self.hovered.filter(|id| !self.is_input(*id));
+        self.pressed = self.hovered.filter(|id| !self.is_input(*id) && !self.is_disabled(*id));
         self.grip = match self.hovered {
             Some(_) => self.pressed.and_then(|id| self.take_grip(id, x, y)),
             None => self.pointed_toast().and_then(|id| Some((id, Grip::new(x, self.toaster.aside(id)?, 1.0, [f32::NEG_INFINITY, f32::INFINITY])))),
@@ -1816,6 +1914,7 @@ impl Ui {
     /// The mouse cursor to show, from the last pointer position.
     pub fn cursor(&self) -> Cursor {
         match self.hovered {
+            Some(id) if self.is_disabled(id) => Cursor::Default,
             Some(id) if self.is_input(id) => Cursor::Text,
             Some(_) => Cursor::Pointer,
             None => Cursor::Default,
@@ -1823,7 +1922,11 @@ impl Ui {
     }
 
     /// Does what a click on a view does: runs the action of a button, changes a checkbox or a switch, or chooses a tab.
+    /// With one that is disabled it does nothing.
     pub fn activate(&mut self, id: NodeId) {
+        if self.is_disabled(id) {
+            return;
+        }
         self.opener = self.nodes.get(&id).filter(|node| is_button(node)).map(|_| id);
         match self.live(id).map(|n| &n.content) {
             Some(Content::Flex(Flex { press: Some(press), .. })) => {
@@ -1837,7 +1940,7 @@ impl Ui {
                 }
             }
             Some(Content::Toggle { on, .. }) => self.turn(id, !on),
-            Some(Content::Tab) => {
+            Some(Content::Tab { .. }) => {
                 let Some(list) = self.tab_list(id) else { return };
                 if let Some(i) = self.nodes[&list].children.iter().position(|t| *t == id) {
                     self.choose(list, i);
@@ -1870,7 +1973,7 @@ impl Ui {
             (_, Key::Tab) => self.close_menu(),
             (Content::TabList { .. }, _) => {
                 let to = self.tab_for(id, key);
-                to.inspect(|i| self.choose(id, *i)).is_some()
+                to.inspect(|i| self.go_to_tab(id, *i)).is_some()
             }
             (Content::Toggle { view, .. }, Key::Enter) if view.kind == ToggleKind::Checkbox => false,
             (Content::TabPanel(_), _) => false,
@@ -1882,18 +1985,20 @@ impl Ui {
         }
     }
 
-    /// What has the keyboard. In a tab set, that is the chosen tab.
+    /// What has the keyboard. In a tab set, that is the chosen tab, or a disabled one that the arrows went to.
     pub fn focused(&self) -> Option<NodeId> {
-        self.focused.map(|id| self.chosen_tab(id).unwrap_or(id))
+        self.focused.map(|id| self.tab_in_reach(id).unwrap_or(id))
     }
 
     /// Moves the keyboard to a view that takes it, or to nothing. `ring` marks one that was reached from the keyboard.
     ///
     /// A tab that is not chosen gives it to the one that is, and [`take_focus_move`](Self::take_focus_move) tells so.
+    /// One that is disabled keeps it, since it cannot be chosen.
     pub fn set_focus(&mut self, asked: Option<NodeId>, ring: bool) {
+        self.reached_tab = asked.filter(|id| self.is_only_reached(*id));
         let id = asked.filter(|id| self.live(*id).is_some()).map(|id| self.tab_list(id).unwrap_or(id));
-        let id = id.filter(|id| self.stop_of(*id).is_some());
-        self.focus_moved |= id.and_then(|id| self.chosen_tab(id)).is_some_and(|tab| asked != Some(tab));
+        let id = id.filter(|id| self.is_disabled(*id) || self.stop_of(*id).is_some());
+        self.focus_moved |= id.and_then(|id| self.tab_in_reach(id)).is_some_and(|tab| asked != Some(tab));
         if id != self.focused {
             self.finish_composing();
             if self.toaster.keyboard.is_none() {
@@ -1907,8 +2012,11 @@ impl Ui {
 
     /// Takes the keyboard away from what has it, for a press on something other than a text field.
     ///
-    /// A press on an open menu or on a toast leaves it there.
+    /// A press on an open menu or on a toast leaves it there, and so does one on a disabled control, which does nothing.
     pub fn blur_at(&mut self, x: f32, y: f32) {
+        if self.target_at(x, y).is_some_and(|id| self.is_disabled(id)) {
+            return;
+        }
         if self.surface_at(x, y).is_none_or(|surface| !self.is_menu(surface) && self.toast_of(surface).is_none()) {
             self.set_focus(None, false);
         }
@@ -1920,12 +2028,26 @@ impl Ui {
         Some(owner.filter(|id| self.is_input(*id)).unwrap_or(id))
     }
 
-    fn focused_input(&mut self) -> Option<NodeId> {
-        self.focused.filter(|id| self.is_input(*id))
+    fn focused_input(&self) -> Option<NodeId> {
+        self.focused.filter(|id| self.is_input(*id) && !self.is_disabled(*id))
+    }
+
+    fn written_in(&self) -> Option<NodeId> {
+        self.focused.filter(|id| self.is_writable(*id))
+    }
+
+    fn is_writable(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(Node::is_writable)
+    }
+
+    fn write(&mut self, id: NodeId, change: impl FnOnce(&mut Editor)) {
+        if self.is_writable(id) {
+            self.change(id, change);
+        }
     }
 
     fn change(&mut self, id: NodeId, change: impl FnOnce(&mut Editor)) {
-        if self.live(id).is_none() {
+        if self.live(id).is_none() || self.is_disabled(id) {
             return;
         }
         let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.nodes.get_mut(&id) else { return };
@@ -1939,24 +2061,28 @@ impl Ui {
         }
     }
 
-    /// Edits the focused input. Returns `false` when no input has the keyboard.
+    /// Edits the focused input, in which a person can only select if it is read-only. Returns `false` when no input
+    /// has the keyboard, or one that is disabled.
     pub fn edit(&mut self, edit: Edit) -> bool {
         let Some(id) = self.focused_input() else { return false };
-        self.change(id, |e| e.apply(edit));
+        match edit.only_selects() {
+            true => self.change(id, |e| e.apply(edit)),
+            false => self.write(id, |e| e.apply(edit)),
+        }
         true
     }
 
     /// Shows a syllable that an input method is still composing.
     pub fn compose(&mut self, text: &str, caret: Option<usize>) {
-        if let Some(id) = self.focused_input() {
-            self.change(id, |e| e.compose(text, caret));
+        if let Some(id) = self.focused {
+            self.write(id, |e| e.compose(text, caret));
         }
     }
 
     /// Adds text that an input method has finished.
     pub fn commit(&mut self, text: &str) {
-        if let Some(id) = self.focused_input() {
-            self.change(id, |e| e.commit(text));
+        if let Some(id) = self.focused {
+            self.write(id, |e| e.commit(text));
         }
     }
 
@@ -1967,9 +2093,14 @@ impl Ui {
         }
     }
 
+    /// Whether an input has the keyboard, so that keys select and copy in it. It can be read-only.
+    pub fn is_in_input(&self) -> bool {
+        self.focused_input().is_some()
+    }
+
     /// Whether typed text goes to an input.
     pub fn accepts_text(&self) -> bool {
-        self.focused.is_some_and(|id| self.is_input(id))
+        self.written_in().is_some()
     }
 
     pub fn is_composing(&self) -> bool {
@@ -1984,11 +2115,15 @@ impl Ui {
         }
     }
 
-    /// Takes a press at `now` seconds: focuses the input under the pointer and puts the caret there. Returns `false` when there is none.
+    fn readable_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.target_at(x, y).filter(|id| self.is_input(*id) && !self.is_disabled(*id))
+    }
+
+    /// Takes a press at `now` seconds: focuses the input under the pointer and puts the caret there. Returns `false` when there is none, or a disabled one.
     ///
     /// With `select` the selection is stretched to there instead. The second press in a row selects a word and the third everything.
     pub fn place_caret(&mut self, x: f32, y: f32, select: bool, now: f64) -> bool {
-        let Some(id) = self.target_at(x, y).filter(|id| self.is_input(*id)) else { return false };
+        let Some(id) = self.readable_at(x, y) else { return false };
         let select = select && self.focused == Some(id);
         self.set_focus(Some(id), false);
         self.finish_composing();
@@ -2022,8 +2157,8 @@ impl Ui {
     }
 
     fn line_at(&mut self, id: NodeId, x: f32) -> Option<(Rc<Run>, &Editor, f32)> {
-        let Node { content: Content::Input { editor, scroll, .. }, rect, .. } = &self.nodes[&id] else { return None };
-        Some((self.text.run(&editor.text, INPUT_FONT), editor, x - rect.x - INPUT_PADDING + scroll))
+        let Node { content: Content::Input { view, editor, scroll, .. }, rect, .. } = &self.nodes[&id] else { return None };
+        Some((self.text.run(&editor.text, INPUT_FONT), editor, x - rect.x - view.padding() + scroll))
     }
 
     fn caret_to(&mut self, id: NodeId, x: f32, select: bool) {
@@ -2039,26 +2174,30 @@ impl Ui {
     /// Where the caret is, for an input method to put its window beside.
     pub fn caret_rect(&self) -> Option<Rect> {
         let node = &self.nodes[&self.focused?];
-        let Content::Input { editor, scroll, .. } = &node.content else { return None };
+        let Content::Input { view, editor, scroll, .. } = &node.content else { return None };
         let x = self.text.cached_x(&editor.text, INPUT_FONT, editor.caret)?;
-        Some(Rect { x: node.rect.x + INPUT_PADDING + x - scroll, y: node.rect.y, w: CARET_WIDTH, h: node.rect.h })
+        Some(Rect { x: node.rect.x + view.padding() + x - scroll, y: node.rect.y, w: CARET_WIDTH, h: node.rect.h })
     }
 
     /// Runs an input's submit action, unless a syllable is being composed.
     pub fn submit(&mut self, id: NodeId) {
         let Some(Node { content: Content::Input { view, editor, .. }, .. }) = self.live(id) else { return };
-        if let (Some(action), None) = (view.on_submit.clone(), &editor.composing) {
+        if let (Some(action), None, false) = (view.on_submit.clone(), &editor.composing, view.disabled) {
             action();
         }
     }
 
-    /// Takes over what a platform's own text field holds. The field then decides the selection and scrolling.
+    /// Takes over what a platform's own text field holds. The field then decides the selection and scrolling,
+    /// and nothing else where a person cannot change the text.
     pub fn set_editing(&mut self, id: NodeId, new: Editing) {
         if self.live(id).is_none() {
             return;
         }
         if let Some(Node { content: Content::Input { scroll, native, .. }, .. }) = self.nodes.get_mut(&id) {
             (*scroll, *native) = (new.scroll, true);
+        }
+        if !self.is_writable(id) {
+            return self.change(id, |e| e.select(new.selection));
         }
         self.change(id, |e| {
             let at = |i: usize| floor_boundary(&new.text, i);
@@ -2090,19 +2229,19 @@ impl Ui {
         }
     }
 
-    /// Where Tab stops, with what has the keyboard, which can be a panel that is no stop any more.
+    /// Where Tab stops, with what has the keyboard, which can have become disabled or be a panel that is no stop any more.
     fn stops(&self) -> Vec<NodeId> {
         let focused = self.focused();
         self.semantics().into_iter().filter(|s| !s.inert && (s.stop || Some(s.id) == focused)).map(|s| s.id).collect()
     }
 
-    /// What Tab stops at for a view: itself, the chosen tab of a list, or nothing.
+    /// What Tab stops at for a view: itself, one tab of a list, or nothing.
     fn stop_of(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[&id];
         match node.content {
-            Content::TabList { .. } => self.chosen_tab(id),
+            Content::TabList { .. } => self.tab_in_reach(id),
             Content::TabPanel(_) => (!node.children.iter().any(|c| self.has_stop(*c))).then_some(id),
-            _ => is_control(node).then_some(id),
+            _ => (is_control(node) && !node.is_disabled()).then_some(id),
         }
     }
 
@@ -2136,7 +2275,10 @@ impl Ui {
             node.children.iter().filter(|c| is_button(&self.nodes[c])).for_each(|c| self.describe(*c, Some(id), &mut out));
         }
         for s in &mut out {
-            s.description = self.nodes[&s.id].tooltip.clone().unwrap_or_default();
+            let node = &self.nodes[&s.id];
+            s.description = node.tooltip.clone().unwrap_or_default();
+            s.disabled = node.is_disabled();
+            s.read_only = matches!(&node.content, Content::Input { view, .. } if view.read_only);
             s.tooltip = (self.tooltip.owner == Some(s.id)).then_some(self.tooltip.id);
         }
         let mut stops = out.iter().filter_map(|s| self.stop_of(s.id)).collect::<Vec<_>>().into_iter().peekable();
@@ -2173,7 +2315,7 @@ impl Ui {
             }
             Content::TabList { view, .. } => {
                 out.push(Semantics { container, ..Semantics::new(id, Role::TabList, view.label.clone(), node.rect) });
-                for (i, (tab, name)) in node.children.iter().zip(&view.names).enumerate() {
+                for (i, (tab, view::Tab { name, .. })) in node.children.iter().zip(&view.names).enumerate() {
                     let item = Semantics::new(*tab, Role::Tab, name.clone(), self.nodes[tab].rect);
                     out.push(Semantics { container: Some(id), on: Some(i == view.chosen), ..item });
                 }
@@ -2251,7 +2393,7 @@ fn is_control(node: &Node) -> bool {
 
 fn takes_clicks(node: &Node) -> bool {
     match node.content {
-        Content::Tab => true,
+        Content::Tab { .. } => true,
         Content::TabList { .. } => false,
         _ => is_control(node),
     }

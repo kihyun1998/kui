@@ -92,7 +92,9 @@ pub(crate) enum Kind {
     Input(Input),
     Toggle(Toggle),
     TabList(TabList),
-    Tab,
+    Tab {
+        disabled: bool,
+    },
     TabPanel(String, Box<Element>),
     Themed(Rc<Theme>, Box<Element>),
     Scroll(Scroll),
@@ -276,6 +278,8 @@ pub(crate) struct Press {
     pub kind: PressKind,
     /// The colour that comes over it under the pointer, and how much of it.
     pub hovered: (Paint, f32),
+    pub disabled: bool,
+    pub greyed: Option<fn(&Theme) -> Color>,
     pub on_click: Option<Rc<dyn Fn()>>,
 }
 
@@ -452,12 +456,13 @@ pub struct Button {
     on_click: Option<Rc<dyn Fn()>>,
     look: ButtonLook,
     grow: f32,
+    disabled: bool,
     tooltip: Option<String>,
 }
 
 /// A button with a text label.
 pub fn button(label: impl Into<String>) -> Button {
-    Button { label: label.into(), on_click: None, look: ButtonLook::Main, grow: 0.0, tooltip: None }
+    Button { label: label.into(), on_click: None, look: ButtonLook::Main, grow: 0.0, disabled: false, tooltip: None }
 }
 
 impl Button {
@@ -485,6 +490,14 @@ impl Button {
         self
     }
 
+    /// Cannot be used for now: it turns grey, does nothing, and Tab passes over it. Its tooltip still opens, so that can tell why.
+    ///
+    /// If it has the keyboard at that moment, it keeps it, also when its own press disabled it.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// Takes a share of the space its row or column has left. See [`Flex::grow`].
     pub fn grow(mut self, share: f32) -> Self {
         self.grow = share;
@@ -502,16 +515,26 @@ impl ButtonLook {
             Self::Danger => (Token::OnDanger, Token::DangerFill, (BLACK.into(), 0.12)),
         }
     }
+
+    fn greyed(self) -> fn(&Theme) -> Color {
+        match self {
+            Self::Main | Self::Danger => |theme| theme.disabled_fill(0.0),
+            Self::Secondary => |theme| theme.well,
+        }
+    }
 }
 
 impl View for Button {
     fn into_element(self) -> Element {
         let (ink, fill, hovered) = self.look.colors();
         let label = text(self.label).weight(Weight::Medium).color(ink);
-        let button = pressable(label, fill, Press { kind: PressKind::Button, hovered, on_click: self.on_click }).grow(self.grow);
+        let press = Press { kind: PressKind::Button, hovered, disabled: self.disabled, greyed: Some(self.look.greyed()), on_click: self.on_click };
+        let button = pressable(label, fill, press).grow(self.grow);
         Element { tooltip: self.tooltip, ..button.into_element() }
     }
 }
+
+const INPUT_PADDING: f32 = 12.0;
 
 /// What a button looks like around `content`.
 pub(crate) fn pressable(content: impl Children, fill: Token, press: Press) -> Flex {
@@ -532,6 +555,7 @@ pub struct Toggle {
     pub(crate) kind: ToggleKind,
     pub(crate) label: String,
     pub(crate) on: bool,
+    pub(crate) disabled: bool,
     pub(crate) on_change: Option<Rc<dyn Fn(bool)>>,
     tooltip: Option<String>,
 }
@@ -541,7 +565,7 @@ pub struct Toggle {
 /// With [`on_change`](Toggle::on_change), it always shows `on`, so the app must store each change.
 /// Without it, it keeps its own value and `on` is where it starts.
 pub fn checkbox(label: impl Into<String>, on: bool) -> Toggle {
-    Toggle { kind: ToggleKind::Checkbox, label: label.into(), on, on_change: None, tooltip: None }
+    Toggle { kind: ToggleKind::Checkbox, label: label.into(), on, disabled: false, on_change: None, tooltip: None }
 }
 
 /// A setting to turn on or off, with its label before it. Its knob can also be dragged.
@@ -549,13 +573,19 @@ pub fn checkbox(label: impl Into<String>, on: bool) -> Toggle {
 /// The knob sits at the end of the width it gets, so switches in a [`stretch`](Flex::stretch)ed column line up.
 /// It keeps its value as a [`checkbox`] does.
 pub fn switch(label: impl Into<String>, on: bool) -> Toggle {
-    Toggle { kind: ToggleKind::Switch, label: label.into(), on, on_change: None, tooltip: None }
+    Toggle { kind: ToggleKind::Switch, label: label.into(), on, disabled: false, on_change: None, tooltip: None }
 }
 
 impl Toggle {
     /// Runs with the new value when a person changes it.
     pub fn on_change(mut self, action: impl Fn(bool) + 'static) -> Self {
         self.on_change = Some(Rc::new(action));
+        self
+    }
+
+    /// Cannot be changed for now, and still shows whether it is on. See [`Button::disabled`].
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -572,17 +602,45 @@ impl View for Toggle {
     }
 }
 
+/// One name in the row of [`tabs`].
+#[derive(Clone)]
+pub struct Tab {
+    pub(crate) name: String,
+    pub(crate) disabled: bool,
+}
+
+/// A name for [`tabs`] that can be disabled. Where none is, plain strings do as well.
+pub fn tab(name: impl Into<String>) -> Tab {
+    Tab { name: name.into(), disabled: false }
+}
+
+impl Tab {
+    /// Cannot be chosen for now. The arrows still reach it, so that a person learns that it is there.
+    ///
+    /// One that is chosen already stays so and shows its content.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl<S: Into<String>> From<S> for Tab {
+    fn from(name: S) -> Self {
+        tab(name)
+    }
+}
+
 /// A row of names, with what belongs to the chosen one below it.
 pub struct Tabs {
     label: String,
-    names: Vec<String>,
+    names: Vec<Tab>,
     chosen: usize,
     content: Rc<dyn Fn(usize) -> Element>,
     on_change: Option<Rc<dyn Fn(usize)>>,
     tooltip: Option<String>,
 }
 
-/// A row of `names` to choose from, with `content` for the chosen one below it. `label` is what a screen reader calls the row.
+/// A row of `names` to choose from, each a string or a [`tab`], with `content` for the chosen one below it. `label` is what a screen reader calls the row.
 ///
 /// Only the content of the chosen tab is built, so state made inside it is lost once another is chosen. The left and
 /// right arrows, Home and End choose with the keyboard, and the marker can be dragged. Tab goes on from the chosen name
@@ -590,7 +648,7 @@ pub struct Tabs {
 ///
 /// With [`on_change`](Tabs::on_change), it always shows `chosen`, so the app must store each change.
 /// Without it, it keeps its own choice and `chosen` is where it starts. Past the end, the last one is chosen.
-pub fn tabs<V: View>(label: impl Into<String>, names: impl IntoIterator<Item: Into<String>>, chosen: usize, content: impl Fn(usize) -> V + 'static) -> Tabs {
+pub fn tabs<V: View>(label: impl Into<String>, names: impl IntoIterator<Item: Into<Tab>>, chosen: usize, content: impl Fn(usize) -> V + 'static) -> Tabs {
     let names = names.into_iter().map(Into::into).collect();
     Tabs { label: label.into(), names, chosen, content: Rc::new(move |i| content(i).into_element()), on_change: None, tooltip: None }
 }
@@ -636,14 +694,14 @@ impl Shown {
 
 pub(crate) struct TabList {
     pub label: String,
-    pub names: Vec<String>,
+    pub names: Vec<Tab>,
     pub chosen: usize,
     pub on_choose: Rc<dyn Fn(usize)>,
 }
 
 impl TabList {
     pub fn children(&self) -> Vec<Element> {
-        self.names.iter().map(|_| plain(Kind::Tab)).collect()
+        self.names.iter().map(|tab| plain(Kind::Tab { disabled: tab.disabled })).collect()
     }
 }
 
@@ -659,7 +717,7 @@ impl Tabs {
         let on_choose = self.on_change.clone().unwrap_or_else(|| Rc::new(move |own| kept.update(move |kept| kept.set(Shown { own, ..kept.get() }))));
         let list = plain(Kind::TabList(TabList { label: self.label.clone(), names: self.names.clone(), chosen: shown, on_choose }));
         let list = Element { tooltip: self.tooltip.clone(), ..list };
-        let panel = self.names.get(shown).map(|name| {
+        let panel = self.names.get(shown).map(|Tab { name, .. }| {
             let mut panel = keyed(shown, plain(Kind::TabPanel(name.clone(), Box::new((self.content)(shown)))));
             panel.look.appear = motion;
             panel
@@ -681,6 +739,8 @@ pub struct Input {
     pub(crate) placeholder: String,
     pub(crate) width: Option<f32>,
     pub(crate) grow: f32,
+    pub(crate) disabled: bool,
+    pub(crate) read_only: bool,
     pub(crate) on_change: Option<Rc<dyn Fn(String)>>,
     pub(crate) on_submit: Option<Rc<dyn Fn()>>,
     tooltip: Option<String>,
@@ -691,10 +751,29 @@ pub struct Input {
 /// With [`on_change`](Input::on_change), the field always shows `value`, so the app must store each change.
 /// Without it, the field keeps its own text and `value` is where it starts.
 pub fn input(label: impl Into<String>, value: impl Into<String>) -> Input {
-    Input { label: label.into(), value: value.into(), placeholder: String::new(), width: None, grow: 0.0, on_change: None, on_submit: None, tooltip: None }
+    Input {
+        label: label.into(),
+        value: value.into(),
+        placeholder: String::new(),
+        width: None,
+        grow: 0.0,
+        disabled: false,
+        read_only: false,
+        on_change: None,
+        on_submit: None,
+        tooltip: None,
+    }
 }
 
 impl Input {
+    pub(crate) fn is_writable(&self) -> bool {
+        !self.disabled && !self.read_only
+    }
+
+    pub(crate) fn padding(&self) -> f32 {
+        if self.read_only { 0.0 } else { INPUT_PADDING }
+    }
+
     /// Runs with the whole text on every change, including while a syllable is being composed.
     pub fn on_change(mut self, action: impl Fn(String) + 'static) -> Self {
         self.on_change = Some(Rc::new(action));
@@ -716,6 +795,18 @@ impl Input {
     /// Shown while the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Cannot be used for now: its text cannot be changed, selected or copied. See [`Button::disabled`].
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Shows a text to read, select and copy that a person cannot change. Enter still runs [`on_submit`](Self::on_submit).
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 

@@ -16,16 +16,16 @@ impl Ui {
         }
     }
 
-    /// Copies the selection of the focused input and removes it.
+    /// Copies the selection of the focused input and removes it, if a person can change that.
     pub fn cut(&mut self) {
-        if let Some(id) = self.focused_input() {
+        if let Some(id) = self.focused {
             self.cut_from(id);
         }
     }
 
-    /// Puts the text of the clipboard in place of the selection of the focused input.
+    /// Puts the text of the clipboard in place of the selection of the focused input, if a person can change that.
     pub fn paste(&mut self) {
-        if let Some(id) = self.focused_input() {
+        if let Some(id) = self.written_in() {
             self.paste_into(id);
         }
     }
@@ -37,14 +37,14 @@ impl Ui {
     }
 
     pub(super) fn cut_from(&mut self, id: NodeId) {
-        if self.copy_from(id) {
+        if self.is_writable(id) && self.copy_from(id) {
             self.change(id, |e| e.apply(Edit::Cut));
         }
     }
 
     pub(super) fn paste_into(&mut self, id: NodeId) {
         if let Some(text) = self.clipboard.as_mut().and_then(|c| c.text()) {
-            self.change(id, |e| e.apply(Edit::Paste(text)));
+            self.write(id, |e| e.apply(Edit::Paste(text)));
         }
     }
 }

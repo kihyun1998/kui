@@ -13,9 +13,11 @@ main > div, main div { white-space: normal }
 main .scroll { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none }
 main .scroll > i { width: 1px; pointer-events: none }
 main button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+main [aria-disabled=true] { cursor: default }
 main [role=switch], main [role=tab], main .toast { touch-action: pan-y }
 main .toast:not(:last-child, :focus-within), main .toast:focus-within ~ .toast { pointer-events: none }
 main input { padding: 0 12px; border-radius: 0; opacity: .01; appearance: none }
+main input.bare { padding: 0 }
 main ::selection { background: rgb(21 96 234 / .28) }
 </style>
 <canvas aria-hidden="true"></canvas>

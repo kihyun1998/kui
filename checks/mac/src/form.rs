@@ -12,14 +12,18 @@ use crate::{
 };
 
 const A: (&str, u16) = ("a", 0);
+const C: (&str, u16) = ("c", 8);
 const V: (&str, u16) = ("v", 9);
 const Z: (&str, u16) = ("z", 6);
 /// Digits come as they are whatever input method the person has chosen.
 const DIGITS: [(&str, u16); 3] = [("1", 18), ("2", 19), ("3", 20)];
 const KEYS_OF_HAN: [u16; 3] = [5, 40, 1];
+const BACKSPACE: (&str, u16) = ("\u{7f}", 51);
 const FIELD: &str = "이름";
 const LINE: &str = "hello world again";
 const COPIED: &str = "world";
+const FIXED: &str = "주소";
+const ADDRESS: &str = "https://github.com/kihyun1998/kui.git";
 
 thread_local! {
     static BEFORE: RefCell<Vec<Retained<NSPasteboardItem>>> = const { RefCell::new(Vec::new()) };
@@ -55,7 +59,7 @@ fn keep_board() {
 
 fn give_board_back() {
     let before = BEFORE.take();
-    if copied().is_none_or(|text| text != LINE && text != COPIED) {
+    if copied().is_none_or(|text| ![LINE, COPIED, ADDRESS].contains(&text.as_str())) {
         return;
     }
     board().clearContents();
@@ -105,6 +109,32 @@ fn steps() -> Vec<(Duration, Step<Kept>)> {
     let mut then = |wait: Duration, step: Step<Kept>| steps.push((wait, step));
     then(FRAME, Box::new(|h, _| {
         h.keep_mouse_out();
+        let r = h.find(Role::Input, FIXED).rect;
+        h.click(r.x + 20.0, r.y + r.h / 2.0);
+    }));
+    then(SETTLE, Box::new(|h, _| {
+        put_on_board(LINE);
+        h.shortcut(false, A);
+        DIGITS.into_iter().for_each(|key| h.key(key));
+        KEYS_OF_HAN.into_iter().for_each(|key| h.strike(key));
+        h.shortcut(false, V);
+        h.key(BACKSPACE);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("nothing is typed, composed, pasted or deleted in a read-only input", h.find(Role::Input, FIXED).value == ADDRESS && !h.ui.is_composing());
+        s.ok("its text stays selected", h.ui.selected_text() == Some(ADDRESS));
+        h.shortcut(false, C);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("Command-C copies it", copied().as_deref() == Some(ADDRESS));
+        let r = h.find(Role::Input, FIXED).rect;
+        h.right_click(r.x + 20.0, r.y + r.h / 2.0, false);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("its menu has no way to change it", h.texts(Role::MenuItem) == ["복사"]);
+        h.key(ESCAPE);
+    }));
+    then(SETTLE, Box::new(|h, _| {
         let r = h.find(Role::Input, FIELD).rect;
         h.click(r.x + 20.0, r.y + r.h / 2.0);
     }));

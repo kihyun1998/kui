@@ -19,6 +19,7 @@ fn counter(cx: &mut Cx) -> impl View {
 ```sh
 cargo run -p counter     # desktop window
 cargo run -p controls    # checkboxes, switches, tabs and cards, light and dark
+cargo run -p disabled    # controls that cannot be used and an input that can only be read
 cargo run -p form        # Korean input and a dark theme
 cargo run -p list        # 10,000 rows, a menu and a dialog
 cargo run -p motion      # a switch, tabs, toasts and a dialog that move

@@ -5,13 +5,41 @@ use std::{
     rc::Rc,
 };
 
-use kui_core::{Color, Cx, Role, Semantics, State, Ui, View, column, component};
+use kui_core::{Clipboard, Color, Cx, Role, Semantics, State, Ui, View, column, component};
 
 pub const FRAME: f64 = 1.0 / 60.0;
 pub const RED: Color = Color::rgb(255, 0, 0);
 
 /// What the handlers of an app were called with, one after another.
 pub type Heard<T> = Rc<RefCell<Vec<T>>>;
+
+#[derive(Clone, Default)]
+pub struct Board(Rc<RefCell<Option<String>>>);
+
+impl Board {
+    pub fn with(text: &str) -> Self {
+        Self(Rc::new(RefCell::new(Some(text.into()))))
+    }
+
+    pub fn copied(&self) -> Option<String> {
+        self.0.borrow().clone()
+    }
+}
+
+impl Clipboard for Board {
+    fn text(&mut self) -> Option<String> {
+        self.0.borrow().clone()
+    }
+
+    fn set_text(&mut self, text: &str) -> bool {
+        *self.0.borrow_mut() = Some(text.into());
+        true
+    }
+
+    fn has_text(&mut self) -> bool {
+        self.0.borrow().is_some()
+    }
+}
 
 pub fn font() -> Vec<Vec<u8>> {
     vec![include_bytes!("../../../../assets/fonts/KuiSans-counter.ttf").to_vec()]

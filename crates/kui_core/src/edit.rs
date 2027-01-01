@@ -25,6 +25,12 @@ pub enum Edit {
     Redo,
 }
 
+impl Edit {
+    pub(crate) fn only_selects(&self) -> bool {
+        matches!(self, Self::Left { .. } | Self::Right { .. } | Self::SelectAll)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     /// What a person sees as one character.

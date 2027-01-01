@@ -132,6 +132,14 @@ impl Theme {
         ]
     }
 
+    pub(crate) fn disabled_fill(&self, on: f32) -> Color {
+        self.surface.mix(self.text, 0.09).mix(self.surface.mix(self.text, 0.36), on)
+    }
+
+    pub(crate) fn disabled_placeholder(&self) -> Color {
+        self.surface.mix(self.muted, 0.72)
+    }
+
     pub(crate) fn colors(&self) -> [Color; Self::COLORS] {
         self.clone().colors_mut().map(|c| *c)
     }
@@ -269,6 +277,16 @@ mod tests {
             ] {
                 let ratio = contrast(a, b);
                 assert!(ratio >= 4.5, "{name}: {pair} is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_disabled_can_still_be_read() {
+        for (name, t) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            for (behind, color) in [("a button", t.disabled_fill(0.0)), ("a quiet button or a tab", t.well), ("a label or a menu item", t.surface)] {
+                let ratio = contrast(t.muted, color);
+                assert!(ratio >= 4.1, "{name}: on {behind} it is {ratio:.2}");
             }
         }
     }

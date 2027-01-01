@@ -56,7 +56,7 @@ impl Toast {
 impl Toast {
     fn into_view(self) -> Element {
         let button = self.action.map(|(label, action)| {
-            let press = Press { kind: PressKind::Button, hovered: (Token::Well.into(), 1.0), on_click: Some(action) };
+            let press = Press { kind: PressKind::Button, hovered: (Token::Well.into(), 1.0), disabled: false, greyed: None, on_click: Some(action) };
             let mut button = pressable(text(label).weight(Weight::Medium).color(Token::AccentText), Token::Surface, press).radius(Radius::Fixed(9.0));
             button.padding = [10.0, 6.0];
             button

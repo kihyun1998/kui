@@ -17,6 +17,7 @@ Mobile and embedded Linux come after the first release.
   - that a menu item is chosen, which VoiceOver does not say ([#928](https://github.com/AccessKit/accesskit/issues/928))
   - the tab that was pressed: VoiceOver says the one that was left ([#933](https://github.com/AccessKit/accesskit/issues/933))
   - a toast that comes while VoiceOver is speaking ([#852](https://github.com/AccessKit/accesskit/issues/852))
+  - that an input is read-only, for which macOS has no mark: its text is read like that of any input
   - how many rows a long list has, on every system ([#871](https://github.com/AccessKit/accesskit/issues/871))
   - what an area is that only scrolls, outside a menu and a dialog: it arrives as an unknown kind
 - An app must bring its own font. System fonts and loading fonts in slices are not built.
@@ -32,7 +33,7 @@ Mobile and embedded Linux come after the first release.
 - A toast has one place, one time and at most one action.
 - The fonts of the examples have no `⌘`, `⌥`, `⇧` or `⌫`, so the shortcuts in the `overlays` example are written as `Ctrl+N`.
 - Animation covers opacity, position, size and colours. Its three speeds, for a press, a move and an opening, cannot be tuned.
-- No control can be disabled, and a checkbox cannot be partly on.
+- A checkbox cannot be partly on. The button of a `menu` cannot be disabled, only its items. A single tab or menu item has no tooltip of its own to tell why it is disabled.
 - A tab set does not wrap or scroll its names, so they can be wider than the window.
 - A view that is partly transparent lets its overlapping parts show through each other, so a bordered box looks slightly tinted while it fades.
 - Reduced motion follows the system on Linux only where the desktop answers through xdg-desktop-portal. Elsewhere on Linux the app moves.

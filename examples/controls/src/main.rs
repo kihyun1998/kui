@@ -37,7 +37,7 @@ pub fn controls(cx: &mut Cx) -> impl View {
     let form = card((
         heading("Button · Input"),
         input("이름", "").placeholder("이름"),
-        row((button("보내기").on_click(move || sent.update(|n| *n += 1)), button("처음으로").secondary().on_click(move || sent.set(0)))).gap(8.0),
+        row((button("보내기").disabled(!agreed.get()).on_click(move || sent.update(|n| *n += 1)), button("처음으로").secondary().on_click(move || sent.set(0)))).gap(8.0),
         text(match (agreed.get(), sent.get()) {
             (false, _) => "알림에 동의하면 보낼 수 있습니다".to_string(),
             (true, n) => format!("{n}번 보냈습니다"),

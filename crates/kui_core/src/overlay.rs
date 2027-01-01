@@ -51,7 +51,7 @@ pub fn dialog(title: impl Into<String>, content: impl View) -> Dialog {
 }
 
 impl Dialog {
-    /// The answers, from left to right. The first has the keyboard when the dialog opens, so write the safe one first.
+    /// The answers, from left to right. The first that is not disabled has the keyboard when the dialog opens, so write the safe one first.
     pub fn buttons(mut self, buttons: impl Children) -> Self {
         self.buttons.clear();
         buttons.append_to(&mut self.buttons);
@@ -91,12 +91,13 @@ pub struct MenuItem {
     label: String,
     chosen: Option<bool>,
     shortcut: Option<String>,
+    disabled: bool,
     on_choose: Option<Rc<dyn Fn()>>,
 }
 
 /// A line of a [`menu`] to choose.
 pub fn item(label: impl Into<String>) -> MenuItem {
-    MenuItem { label: label.into(), chosen: None, shortcut: None, on_choose: None }
+    MenuItem { label: label.into(), chosen: None, shortcut: None, disabled: false, on_choose: None }
 }
 
 impl MenuItem {
@@ -109,6 +110,13 @@ impl MenuItem {
     /// Shows keys at the end of the line. The app must act on them itself.
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
         self.shortcut = Some(keys.into());
+        self
+    }
+
+    /// Cannot be chosen for now: a press on it does nothing and leaves the menu open. The arrows still reach it, so that
+    /// a person learns that it is there.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -132,7 +140,8 @@ impl MenuItem {
         };
         let mut line = row((name, shortcut, mark)).gap(ITEM_GAP).align_cross(Align::Center);
         line.padding = ITEM_PADDING;
-        line.press = Some(Press { kind: PressKind::MenuItem { chosen: self.chosen }, hovered: (Token::Text.into(), 0.0), on_click: Some(Rc::new(choose)) });
+        let hovered = (Token::Text.into(), 0.0);
+        line.press = Some(Press { kind: PressKind::MenuItem { chosen: self.chosen }, hovered, disabled: self.disabled, greyed: None, on_click: Some(Rc::new(choose)) });
         line.into_element()
     }
 }
@@ -183,7 +192,7 @@ impl Menu {
         let menu = menu_layer(&self.label, &self.items, self.width, move || open.set(false));
         let (ink, fill, hovered) = ButtonLook::Secondary.colors();
         let toggle = move || open.update(|open| *open = !*open);
-        let press = Press { kind: PressKind::MenuButton { open: open.get() }, hovered, on_click: Some(Rc::new(toggle)) };
+        let press = Press { kind: PressKind::MenuButton { open: open.get() }, hovered, disabled: false, greyed: None, on_click: Some(Rc::new(toggle)) };
         let label = text(self.label.clone()).weight(Weight::Medium).color(ink);
         let button = pressable((label, plain(Kind::Mark(Mark::Arrow, ARROW, ink.into()))), fill, press).gap(ARROW_GAP);
         let button = Element { tooltip: self.tooltip.clone(), ..button.into_element() };

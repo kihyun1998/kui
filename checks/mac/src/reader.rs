@@ -103,6 +103,10 @@ impl Item {
         string(self.object.accessibilityPlaceholderValue())
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.object.isAccessibilityEnabled()
+    }
+
     pub fn is_modal(&self) -> bool {
         self.object.isAccessibilityModal()
     }

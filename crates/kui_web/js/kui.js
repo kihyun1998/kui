@@ -205,16 +205,20 @@ function describe(items) {
     elements.delete(id);
   }
   const filled = new Map();
-  for (const [id, kind, container, inert, stop, content, x, y, w, h, fontSize, weight, on, open, pair, tooltip, label, value, placeholder, description] of items) {
+  for (const [id, kind, container, inert, stop, disabled, readOnly, content, x, y, w, h, fontSize, weight, on, open, pair, tooltip, label, value, placeholder, description] of items) {
     let element = elements.get(id);
     if (!element) elements.set(id, element = create(id, kind));
     if (kind === 'input') {
       if (element.placeholder !== placeholder) element.placeholder = placeholder;
       if (element.value !== value && composing?.input !== element) element.value = value;
+      element.readOnly = disabled || readOnly;
+      element.classList.toggle('bare', !!readOnly);
     }
+    // The attribute `disabled` would take the keyboard away from what has it.
+    element.ariaDisabled = disabled ? 'true' : null;
     if (kind === 'menuitem') element.setAttribute('role', on < 0 ? 'menuitem' : 'menuitemradio');
     if (CONTROLS[kind]) element[CONTROLS[kind]] = on < 0 ? null : on === 1;
-    if (kind === 'button' || kind === 'menuitem' || kind === 'tab') element.tabIndex = stop === 1 ? 0 : -1;
+    if (CONTROLS[kind] || kind === 'button' || kind === 'input') element.tabIndex = stop === 1 ? 0 : -1;
     if (open >= 0) {
       element.ariaHasPopup = 'menu';
       element.ariaExpanded = open === 1;
@@ -309,6 +313,7 @@ const NEEDS_FRAME = 1;
 const USED_UP = 2;
 const DRAGS = 4;
 let press = 0;
+const isDisabled = ({ target }) => target.closest?.('[aria-disabled=true]');
 const pointer = (kind) => (event) => {
   const result = app.kui_pointer(kind, event.clientX, event.clientY);
   if (result & NEEDS_FRAME) schedule();
@@ -321,8 +326,13 @@ addEventListener('pointermove', (event) => {
 });
 addEventListener('pointerdown', (event) => { press = event.button === 0 ? pointer(1)(event) : 0; });
 addEventListener('mousedown', (event) => {
-  if (press & (USED_UP | DRAGS) || event.target.closest?.('[role=menu], .toast')) event.preventDefault();
+  if (press & (USED_UP | DRAGS) || event.target.closest?.('[role=menu], .toast') || isDisabled(event)) event.preventDefault();
 });
+for (const kind of ['contextmenu', 'copy']) {
+  addEventListener(kind, (event) => {
+    if (isDisabled(event) && event.target.matches('input')) event.preventDefault();
+  });
+}
 addEventListener('click', (event) => {
   if (!(press & (USED_UP | DRAGS)) || event.detail === 0) return;
   event.preventDefault();

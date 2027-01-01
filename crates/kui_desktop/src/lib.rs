@@ -133,6 +133,7 @@ impl Runner {
     fn draw(&mut self) {
         let now = self.now();
         let Some((window, gpu, access)) = &mut self.window else { return };
+        let composing = self.ui.is_composing();
         let frame = self.ui.frame(now);
         #[cfg(feature = "watch")]
         let quads = frame.quads.to_vec();
@@ -141,6 +142,9 @@ impl Runner {
             window.request_redraw();
         }
         access.tell(&mut self.ui, window.scale_factor() as f32);
+        if composing && !self.ui.is_composing() {
+            keys::reset_input_method(window);
+        }
         window.set_ime_allowed(self.ui.accepts_text());
         if let Some(r) = self.ui.caret_rect() {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
@@ -175,7 +179,7 @@ impl Runner {
         if event.state != ElementState::Pressed {
             return;
         }
-        match command(&event, self.modifiers, self.ui.accepts_text()) {
+        match command(&event, self.modifiers, self.ui.is_in_input()) {
             Some(Command::Edit(edit)) => {
                 self.change(|ui| ui.edit(edit));
             }

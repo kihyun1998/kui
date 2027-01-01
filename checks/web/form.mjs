@@ -66,7 +66,7 @@ await check('form', { width: 520, height: 480 }, async (page) => {
   await sleep(900);
   ok('the theme changes and the memo stays', [await run(`!!(${button('밝게')})`), await run(`${input(1)}.value.length > 20`)], [true, true]);
   await page.shot('dark');
-  ok('inputs a screen reader sees', await page.named('textbox'), ['이름', '메모']);
+  ok('inputs a screen reader sees', await page.named('textbox'), ['이름', '메모', '주소']);
   ok('frames while idle', await page.framesDuring(600), 0);
   await page.click(name.x + 30, name.cy);
   await sleep(700);

@@ -68,6 +68,7 @@ An event that AppKit makes with `mouseEventWithType` has button number 0 also fo
 
 - `kui.js` writes the text of every element, so a change there can split the undo of an input elsewhere on the page.
 - Whatever asks which view has the keyboard has to think of the input whose menu is open: `Ui::typed_in`.
+- Whatever changes the text of an input has to go through `Ui::write`. [Disabled and read-only](disabled-and-read-only.md) tells what such an input still does.
 
 ## Known gaps
 

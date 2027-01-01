@@ -1,16 +1,18 @@
 use std::time::Duration;
 
-use kui_core::{Quad, Rect, Role, Theme, Ui, component};
+use kui_core::{Cursor, Quad, Rect, Role, Theme, Ui, component};
 use kui_desktop::Moment;
 
 use crate::{
     hand::{END, ENTER, HOME, Hand, LEFT, RIGHT, SPACE, TAB, on_the_way},
+    reader::{self, Item},
     script::{FRAME, SETTLE, Step, play},
 };
 
 const LONG: Duration = Duration::from_millis(700);
 const DARK: &str = "어두운 화면";
 const AGREED: &str = "알림에 동의합니다";
+const SEND: &str = "보내기";
 const PULLS: u8 = 8;
 
 #[derive(Default)]
@@ -57,16 +59,40 @@ fn chosen(h: &Hand, name: &str) -> bool {
     is_on(h, Role::Tab, name) && panel.is_some_and(|p| p.label == name)
 }
 
+fn told_of_send(h: &Hand) -> Item {
+    reader::read(h).into_iter().find(|item| item.name == SEND).expect("macOS is told of the button")
+}
+
+fn sent_none(h: &Hand) -> bool {
+    h.texts(Role::Text).iter().any(|text| text == "0번 보냈습니다")
+}
+
 fn steps() -> Vec<(Duration, Step<Kept>)> {
     let mut steps: Vec<(Duration, Step<Kept>)> = Vec::new();
     let mut then = |wait: Duration, step: Step<Kept>| steps.push((wait, step));
     then(FRAME, Box::new(|h, s| {
         s.reduce_next = Some(false);
+        reader::read(h);
+        h.press(SEND, 0);
+        let r = h.find(Role::Button, SEND).rect;
+        h.hover(r.x + 10.0, middle(r));
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        let told = told_of_send(h);
+        s.ok("macOS is told that a button is disabled, and cannot press it", !told.is_enabled() && !told.press());
+        s.ok("the cursor over it stays the usual one", h.ui.cursor() == Cursor::Default);
+        let r = h.find(Role::Input, "이름").rect;
+        h.click(r.x + 20.0, middle(r));
+        h.key(TAB);
+    }));
+    then(SETTLE, Box::new(|h, s| {
+        s.ok("Tab passes over it", h.focused().is_some_and(|f| f.label == "처음으로"));
         let r = h.find(Role::Checkbox, AGREED).rect;
         h.click(r.x + 8.0, middle(r));
     }));
     then(SETTLE, Box::new(|h, s| {
         s.ok("a click on the box ticks it", is_on(h, Role::Checkbox, AGREED));
+        s.ok("the disabled button heard nothing, and can be used now", sent_none(h) && told_of_send(h).is_enabled());
         let r = h.find(Role::Checkbox, AGREED).rect;
         h.click(r.x + 60.0, middle(r));
     }));

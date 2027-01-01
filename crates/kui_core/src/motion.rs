@@ -83,6 +83,7 @@ pub(crate) struct Animation {
     pub opacity: Glide<1>,
     /// Whether a toggle is on, or an input or something in a menu has the keyboard, from 0 to 1.
     pub on: Glide<1>,
+    pub off: Glide<1>,
     /// Where the marker of a tab list starts and how wide it is, or the top and the height of the highlight of a menu.
     pub marker: Glide<2>,
     /// The background of a container, or the colour of text.
@@ -145,6 +146,7 @@ impl Animation {
             | self.size.step(dt, REST_PIXELS)
             | self.opacity.step(dt, REST_UNIT)
             | self.on.step(dt, REST_UNIT)
+            | self.off.step(dt, REST_UNIT)
             | self.marker.step(dt, REST_PIXELS)
             | self.fill.step(dt)
             | self.outline.step(dt)
@@ -227,11 +229,16 @@ pub(crate) struct Around {
     pub opacity: f32,
     pub shift: [f32; 2],
     pub slide: [f32; 2],
+    pub greyed: Option<(Color, f32)>,
     /// For the surface that comes next.
     pub grown: Option<Grown>,
 }
 
 impl Around {
+    pub fn ink(&self, ink: Color) -> Color {
+        self.greyed.map_or(ink, |(grey, share)| ink.mix(grey.alpha(grey.0[3] * ink.0[3]), share))
+    }
+
     pub fn and(&self, animation: &Animation, appear: Option<Motion>) -> Self {
         let mut around = self.clone();
         around.opacity *= animation.opacity.drawn()[0].clamp(0.0, 1.0) * animation.presence.value.clamp(0.0, 1.0);

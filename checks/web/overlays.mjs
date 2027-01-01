@@ -99,7 +99,7 @@ await check('overlays', { width: 560, height: 780, seconds: 80 }, async (page) =
   await page.press(button('더 보기'));
   await settle();
   await page.shot('menu-with-shortcuts');
-  ok('items without a choice are plain', await named('menuitem'), ['새 이슈 Ctrl+N', '복제 Ctrl+D', '이름이 길어서 한 줄에 다 들어가지 않는 메뉴 항목']);
+  ok('items without a choice are plain', await named('menuitem'), ['새 이슈 Ctrl+N', '복제 Ctrl+D', '이름이 길어서 한 줄에 다 들어가지 않는 메뉴 항목', '옮기기']);
   const second = await page.box(line('복제 Ctrl+D'));
   await page.hover(second.cx, second.cy);
   await sleep(150);

@@ -1,5 +1,7 @@
 use kui::prelude::*;
 
+const ADDRESS: &str = "https://github.com/kihyun1998/kui.git";
+
 pub fn form(cx: &mut Cx) -> impl View {
     let dark = cx.state(|| false);
     let name = cx.state(String::new);
@@ -19,6 +21,7 @@ pub fn form(cx: &mut Cx) -> impl View {
         text(greeting).color(Token::Muted),
         input("이름", name.get()).placeholder("이름").width(320.0).on_change(move |v| name.set(v)).on_submit(send),
         input("메모", "").placeholder("메모 (앱이 값을 저장하지 않는 입력창)").width(320.0),
+        input("주소", ADDRESS).read_only(true).width(320.0),
         row((
             button("보내기").on_click(send),
             button(if dark.get() { "밝게" } else { "어둡게" }).secondary().on_click(move || dark.update(|d| *d = !*d)),

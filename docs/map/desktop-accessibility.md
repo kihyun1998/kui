@@ -21,7 +21,8 @@ From issue #9:
 Chosen while building it, on 2027-01-01:
 
 - A request for something that is gone or behind a modal layer by now is dropped, as a click there would be.
-- Only the chosen tab offers to take the focus. `Ui::set_focus` gives the keyboard to the chosen tab whichever is asked for, so an offer on the others would pull VoiceOver back from them.
+- What is disabled is marked and offers no press, and a disabled button, checkbox, switch or input no focus. A read-only input is marked and offers no new value. What is marked and what the adapters hand on is in [Disabled and read-only](disabled-and-read-only.md).
+- Only the chosen tab offers to take the focus, or a disabled one while the keyboard is on it. `Ui::set_focus` gives the keyboard to the chosen tab whichever is asked for, so an offer on the others would pull VoiceOver back from them.
 - The button of a toast is not live. AccessKit lets what is inside a live item inherit that, and would announce the button apart from the text.
 - A dialog is placed where it is drawn (`Semantics::surface`) and not over the whole window that it blocks (`Semantics::rect`), which the web needs.
 - A request for the first description is answered at once, from the last layout, and waits for no frame.
