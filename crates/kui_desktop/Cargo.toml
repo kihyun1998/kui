@@ -13,6 +13,8 @@ watch = []
 kui_core.workspace = true
 wgpu = "31"
 winit = "0.30"
+accesskit = "0.25"
+accesskit_winit = "0.34"
 pollster = "0.4"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 

@@ -1,5 +1,6 @@
 //! Runs kui in a desktop window, with winit for the window and wgpu for the GPU.
 
+mod access;
 mod gpu;
 mod keys;
 mod motion;
@@ -17,14 +18,21 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::ModifiersState,
     window::{CursorIcon, Window, WindowId},
 };
 
 enum Event {
+    Access(accesskit_winit::Event),
     StateChanged,
     MotionSettingChanged,
+}
+
+impl From<accesskit_winit::Event> for Event {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Access(event)
+    }
 }
 
 /// When [`run_watched`] calls its watcher.
@@ -43,6 +51,8 @@ type Watcher = Box<dyn FnMut(Moment, &mut Ui, &Window)>;
 const WHEEL_LINE: f32 = 40.0;
 
 struct Runner {
+    proxy: Option<EventLoopProxy<Event>>,
+    access: Option<access::Access>,
     ui: Ui,
     title: String,
     size: (f32, f32),
@@ -71,6 +81,7 @@ pub fn run_watched(ui: Ui, title: String, size: (f32, f32), watcher: impl FnMut(
 fn start(mut runner: Runner) {
     let events = EventLoop::<Event>::with_user_event().build().expect("a desktop session to open a window in");
     let (state, setting) = (events.create_proxy(), events.create_proxy());
+    runner.proxy = Some(events.create_proxy());
     on_wake(move || {
         let _ = state.send_event(Event::StateChanged);
     });
@@ -84,6 +95,8 @@ fn start(mut runner: Runner) {
 impl Runner {
     fn new(ui: Ui, title: String, size: (f32, f32)) -> Self {
         Self {
+            proxy: None,
+            access: None,
             ui,
             title,
             size,
@@ -121,6 +134,9 @@ impl Runner {
         window.pre_present_notify();
         if !gpu.draw(&frame) {
             window.request_redraw();
+        }
+        if let Some(access) = &mut self.access {
+            access.tell(&mut self.ui, window.scale_factor() as f32);
         }
         window.set_ime_allowed(self.ui.accepts_text());
         if let Some(r) = self.ui.caret_rect() {
@@ -205,8 +221,10 @@ impl ApplicationHandler<Event> for Runner {
         if self.window.is_some() {
             return;
         }
-        let attributes = Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(self.size.0, self.size.1));
+        let attributes = Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(self.size.0, self.size.1)).with_visible(false);
         let window = Arc::new(events.create_window(attributes).expect("a window"));
+        self.access = self.proxy.clone().map(|proxy| access::Access::new(accesskit_winit::Adapter::with_event_loop_proxy(events, &window, proxy)));
+        window.set_visible(true);
         self.window = Some((window.clone(), Gpu::new(window)));
         self.ui.restore_atlas();
         self.resize();
@@ -215,12 +233,23 @@ impl ApplicationHandler<Event> for Runner {
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
         match event {
             Event::StateChanged => {}
+            Event::Access(event) => {
+                if let Some(access) = &mut self.access {
+                    access.hear(event.window_event, &mut self.ui);
+                }
+                if let Some((window, _)) = &self.window {
+                    window.request_redraw();
+                }
+            }
             Event::MotionSettingChanged => self.ui.set_reduced_motion(motion::is_reduced()),
         }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let (x, y) = self.pointer;
+        if let (Some(access), Some((window, _))) = (&mut self.access, &self.window) {
+            access.adapter.process_event(window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
