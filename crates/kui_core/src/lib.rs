@@ -24,7 +24,7 @@ pub use scroll::{ScrollState, ScrollStep};
 pub use state::{Cx, State, on_wake};
 pub use theme::{Paint, Radius, Theme, Token};
 pub use toast::{Toast, Toasts, toast};
-pub use ui::{Cursor, Editing, Key, NodeId, Role, Semantics, Ui};
+pub use ui::{Character, Cursor, Editing, InputText, Key, NodeId, Role, Semantics, Ui};
 pub use view::{
     Align, Button, Children, Component, Element, Flex, Input, Layer, List, Motion, Scroll, Tabs, Text, Toggle, View, Weight, button, card, checkbox, column, component, input,
     keyed, layer, list, row, scroll, switch, tabs, text, themed,

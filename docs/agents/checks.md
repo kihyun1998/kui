@@ -9,6 +9,7 @@
 | Mac controls | `cargo check-mac controls` | yes, for about 11 s | 11 s |
 | Mac animation | `cargo check-mac motion` | yes, for about 9 s | 9 s |
 | Mac overlays | `cargo check-mac overlays` | yes, for about 22 s | 22 s |
+| Mac accessibility | `cargo check-mac voiceover` | yes, for about 15 s | 15 s |
 | Mac frame rate | `cargo check-mac scroll` | yes, for about 6 s | 7 s |
 
 Each command prints a line per check and exits with 1 if one failed. The first `check-mac` build took 39 s on an Apple M2.
@@ -21,6 +22,7 @@ Each command prints a line per check and exits with 1 if one failed. The first `
 - **Mac controls** opens the `controls` example the same way. It clicks, presses keys and drags the knob of a switch and the marker of the tabs.
 - **Mac animation** opens the `motion` example the same way and reads what each frame draws. It switches reduced motion on inside kui, not in System Settings.
 - **Mac overlays** opens the `overlays` example the same way, in a window 780 high. It works the dialog, the menu, the tooltip and the toast, and reads where the dialog is, how much of it can be seen and where the highlight is in each frame.
+- **Mac accessibility** opens the `voiceover` example the same way. It reads the kinds, names, states, places and the focus that macOS hands to assistive technology, and presses, types, selects and scrolls through the same interface. It asks the window from inside the app, so it needs no accessibility permission and VoiceOver stays off. At the end it covers the window with another for about a second. macOS tells the focus only while the window has the keyboard. Where another window has it, the check sends the app the notice that macOS would send, so that a person can go on using that one.
 - **Mac frame rate** scrolls 10,000 rows for 6 seconds. Do not run it beside a build or another check, and keep its window uncovered. Compare the result with the table in `docs/roadmap.md`.
 
 ## Adding a check
@@ -33,5 +35,5 @@ Each command prints a line per check and exits with 1 if one failed. The first `
 - How scrolling and animation feel.
 - That Reduce motion in macOS System Settings reaches a running app. The Mac check posts the notice macOS sends, and leaves the setting alone.
 - Korean input with a real keyboard. The browser check composes text itself, and the Mac check does not go through the system's input method.
-- Whether a screen reader reads well. The browser check only reads the names, roles and states Chrome exposes.
+- Whether a screen reader reads well. The browser check only reads the names, roles and states Chrome exposes, and the Mac check what macOS hands on. To listen on a Mac, run `cargo run -p voiceover` and turn VoiceOver on with Command-F5.
 - Windows, Linux and phones.

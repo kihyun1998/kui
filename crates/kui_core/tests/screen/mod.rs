@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use kui_core::{Color, Cx, Semantics, State, Ui, View, column, component};
+use kui_core::{Color, Cx, Role, Semantics, State, Ui, View, column, component};
 
 pub const FRAME: f64 = 1.0 / 60.0;
 pub const RED: Color = Color::rgb(255, 0, 0);
@@ -30,6 +30,18 @@ pub fn labels(ui: &Ui) -> Vec<String> {
 
 pub fn find(ui: &Ui, label: &str) -> Semantics {
     ui.semantics().into_iter().find(|s| s.label == label).unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(ui)))
+}
+
+pub fn role(ui: &Ui, role: Role) -> Option<Semantics> {
+    ui.semantics().into_iter().find(|s| s.role == role)
+}
+
+pub fn find_role(ui: &Ui, wanted: Role) -> Semantics {
+    role(ui, wanted).unwrap_or_else(|| panic!("no {wanted:?} on screen"))
+}
+
+pub fn areas(ui: &Ui) -> Vec<Semantics> {
+    ui.semantics().into_iter().filter(|s| matches!(s.role, Role::Scroll | Role::List)).collect()
 }
 
 pub fn click(ui: &mut Ui, label: &str) {

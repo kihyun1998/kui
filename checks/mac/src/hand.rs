@@ -1,9 +1,9 @@
-use kui_core::{Role, Semantics, Ui};
+use kui_core::{Rect, Role, Semantics, Ui};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSWindow, NSWindowOcclusionState};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
-use objc2_foundation::{NSPoint, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSString};
 use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::Window,
@@ -50,19 +50,43 @@ impl<'a> Hand<'a> {
         Self { ui, window, screen: ui.semantics() }
     }
 
-    fn view(&self) -> *mut AnyObject {
+    pub fn view(&self) -> *mut AnyObject {
         match self.window.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast(),
             other => panic!("a Mac window has an AppKit view, not {other:?}"),
         }
     }
 
-    fn number(&self) -> isize {
+    fn ns_window(&self) -> Retained<NSWindow> {
         // SAFETY: the view is alive while `window` is, and it is in a window.
-        unsafe {
-            let window: *mut AnyObject = msg_send![self.view(), window];
-            msg_send![window, windowNumber]
+        unsafe { msg_send![self.view(), window] }
+    }
+
+    fn number(&self) -> isize {
+        self.ns_window().windowNumber()
+    }
+
+    pub fn frame(&self) -> NSRect {
+        self.ns_window().frame()
+    }
+
+    pub fn claim_keyboard(&self) {
+        if self.window.has_focus() {
+            return;
         }
+        let delegate = self.ns_window().delegate().expect("winit gives its window a delegate");
+        // SAFETY: winit's delegate takes this message with no notification.
+        unsafe { msg_send![&delegate, windowDidBecomeKey: std::ptr::null::<AnyObject>()] }
+    }
+
+    pub fn is_covered(&self) -> bool {
+        !self.ns_window().occlusionState().contains(NSWindowOcclusionState::Visible)
+    }
+
+    pub fn in_window(&self, place: NSRect) -> Rect {
+        let place = self.ns_window().convertRectFromScreen(place);
+        let [x, y, w, h] = [place.origin.x, place.origin.y, place.size.width, place.size.height].map(|v| v as f32);
+        Rect { x, y: self.height() - y - h, w, h }
     }
 
     fn height(&self) -> f32 {
@@ -170,7 +194,7 @@ impl<'a> Hand<'a> {
 
     /// The first scrolling area on screen.
     pub fn scroll_area(&self) -> &Semantics {
-        self.screen.iter().find(|s| s.role == Role::Scroll).expect("a scrolling area is on screen")
+        self.screen.iter().find(|s| matches!(s.role, Role::Scroll | Role::List)).expect("a scrolling area is on screen")
     }
 
     pub fn offset(&self) -> f64 {

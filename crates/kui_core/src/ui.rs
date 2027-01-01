@@ -17,9 +17,12 @@ use crate::{
     view::{self, Align, Axis, Element, FONT_SIZE, Flex, Kind, LINE_HEIGHT, LayerKind, Look, Placement, Press, PressKind, Render, ToggleKind, View, Weight},
 };
 
+mod access;
 mod overlay;
 mod toast;
 mod tooltip;
+
+pub use access::{Character, InputText};
 
 pub type NodeId = u64;
 
@@ -37,6 +40,8 @@ pub enum Role {
     TabPanel,
     /// An area that scrolls. What is inside names it as `container`.
     Scroll,
+    /// A long list, which scrolls. Only the rows in view and a few beside them are described. What is inside names it as `container`.
+    List,
     /// A layer above the window. What is inside names it as `container`.
     Layer,
     /// A list to choose from, above the window. What is inside names it as `container`.
@@ -57,6 +62,8 @@ pub struct Semantics {
     pub role: Role,
     pub label: String,
     pub rect: Rect,
+    /// For [`Role::Modal`], what of the window its content is drawn on.
+    pub surface: Option<Rect>,
     /// Text size in logical pixels, or 0 for what is no plain text or input.
     pub font_size: f32,
     pub weight: Weight,
@@ -79,7 +86,7 @@ pub struct Semantics {
     pub inert: bool,
     /// Whether Tab stops at it, unless it is `inert`.
     pub stop: bool,
-    /// For [`Role::Scroll`] only.
+    /// For [`Role::Scroll`] and [`Role::List`] only.
     pub scroll: ScrollState,
 }
 
@@ -123,6 +130,7 @@ impl Semantics {
             role,
             label,
             rect,
+            surface: None,
             font_size: 0.0,
             weight: Weight::Regular,
             value: String::new(),
@@ -1473,8 +1481,8 @@ impl Ui {
 
     /// The areas that a view scrolls with. A layer is over them and does not.
     fn scrollers_around(&self, id: NodeId) -> Vec<NodeId> {
-        let around = std::iter::successors(self.nodes[&id].parent, |p| self.nodes[p].parent);
-        around.take_while(|p| !matches!(self.nodes[p].content, Content::Layer(_))).filter(|p| self.scroller(*p).is_some()).collect()
+        let outward = std::iter::successors(Some(id), |p| self.nodes[p].parent);
+        outward.take_while(|p| !matches!(self.nodes[p].content, Content::Layer(_))).skip(1).filter(|p| self.scroller(*p).is_some()).collect()
     }
 
     /// Takes the position of an area that the platform scrolls by itself.
@@ -2046,7 +2054,8 @@ impl Ui {
             if layer.modal {
                 out.iter_mut().for_each(|s: &mut Semantics| s.inert = true);
             }
-            out.push(Semantics::new(*id, role, layer.label.clone(), rect));
+            let surface = layer.modal.then_some(node.rect);
+            out.push(Semantics { surface, ..Semantics::new(*id, role, layer.label.clone(), rect) });
             node.children.iter().for_each(|c| self.describe(*c, Some(*id), &mut out));
         }
         for (id, text) in self.toaster.staying() {
@@ -2114,8 +2123,9 @@ impl Ui {
                 ..Semantics::new(id, Role::Input, view.label.clone(), node.rect).in_style(INPUT_FONT)
             }),
             Content::Scroll { scroller: Some(scroller), .. } | Content::List { scroller, .. } => {
+                let role = if let Content::List { .. } = node.content { Role::List } else { Role::Scroll };
                 let scroll = ScrollState { offset: scroller.snapped(self.scale), ..scroller.state };
-                out.push(Semantics { container, scroll, ..Semantics::new(id, Role::Scroll, String::new(), node.rect) });
+                out.push(Semantics { container, scroll, ..Semantics::new(id, role, String::new(), node.rect) });
                 container = Some(id);
             }
             Content::Layer(_) => return,

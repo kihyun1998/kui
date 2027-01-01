@@ -3,7 +3,7 @@ mod screen;
 use std::{cell::Cell, rc::Rc};
 
 use kui_core::{
-    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Motion, Role, ScrollStep, Semantics, State, Theme, Token, Ui, View, Weight, button, column, component, input, keyed, layer, list,
+    Align, Boundary, Color, Cursor, Cx, Edit, Editing, Motion, Role, ScrollStep, State, Theme, Token, Ui, View, Weight, button, column, component, input, keyed, layer, list,
     on_wake, row, scroll, text, themed,
 };
 use screen::*;
@@ -212,11 +212,11 @@ fn focus_moves_through_buttons_and_wraps() {
 }
 
 fn value(ui: &Ui) -> String {
-    ui.semantics().into_iter().find(|s| s.role == Role::Input).expect("an input").value
+    find_role(ui, Role::Input).value
 }
 
 fn focus_input(ui: &mut Ui) {
-    let id = ui.semantics().into_iter().find(|s| s.role == Role::Input).expect("an input").id;
+    let id = find_role(ui, Role::Input).id;
     ui.set_focus(Some(id), false);
 }
 
@@ -710,7 +710,7 @@ fn stretching_does_not_build_the_rows_of_a_list_again() {
     ui.frame(0.0);
     ui.frame(0.0);
     assert_eq!(built.get(), first);
-    near(ui.semantics().iter().filter(|s| s.role == Role::Scroll).nth(1).unwrap().rect.h, 40.0 * LINE);
+    near(areas(&ui)[1].rect.h, 40.0 * LINE);
 }
 
 #[test]
@@ -735,12 +735,11 @@ fn what_has_a_set_size_keeps_it_beside_long_text() {
 
 #[test]
 fn stretched_scrolling_areas_take_the_whole_size() {
-    let areas = |ui: &Ui| ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).map(|s| s.rect).collect::<Vec<_>>();
     let tall = column("tall").padding(60.0);
     let across = areas(&screen(row((list(2, 20.0, |i| text(i.to_string())), scroll(text("s")), tall)).stretch()));
-    assert_eq!(across.iter().map(|r| r.h).collect::<Vec<_>>(), [120.0 + LINE; 2]);
+    assert_eq!(across.iter().map(|s| s.rect.h).collect::<Vec<_>>(), [120.0 + LINE; 2]);
     let down = areas(&screen(column((scroll(column("s").width(50.0)), column("w").width(300.0))).stretch()));
-    assert_eq!(down[0].w, 300.0);
+    assert_eq!(down[0].rect.w, 300.0);
 }
 
 #[test]
@@ -778,10 +777,6 @@ fn a_click_does_not_move_the_text_of_a_stretched_input() {
     ui.frame(0.0);
     assert!(before.is_some_and(|c| c.x > 300.0));
     assert_eq!(ui.caret_rect(), before);
-}
-
-fn areas(ui: &Ui) -> Vec<Semantics> {
-    ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).collect()
 }
 
 #[test]
@@ -919,10 +914,12 @@ fn a_leaving_view_takes_no_clicks_no_keyboard_and_is_not_read_out() {
     ui.activate(go.id);
     ui.submit(name.id);
     ui.set_editing(name.id, Editing { text: "late".into(), ..Editing::default() });
+    ui.set_text(name.id, "late".into());
+    ui.select_text(name.id, 0..0);
     assert_eq!(clicks.get(), 0);
     shown.set(true);
     ui.frame(now);
-    assert_eq!(find(&ui, "name").value, "하");
+    assert_eq!((find(&ui, "name").value.as_str(), ui.input_text(name.id).unwrap().selection), ("하", 3..3));
     ui.set_focus(Some(name.id), true);
     assert!(ui.focused().is_some() && !ui.is_composing(), "the syllable was finished when it left");
 }
@@ -1295,7 +1292,7 @@ fn reduced_motion_goes_straight_to_the_target() {
     ui.pointer_moved(b.x + 5.0, b.y + 5.0);
     ui.scroll_by(5.0, 200.0, 40.0, true);
     ui.frame(0.0);
-    assert_eq!(ui.semantics().iter().find(|s| s.role == Role::Scroll).unwrap().scroll.offset, 40.0);
+    assert_eq!(find_role(&ui, Role::Scroll).scroll.offset, 40.0);
     assert!(!ui.needs_frame(), "hovering and a wheel do not start an animation either");
     on.set(false);
     assert_eq!(drawn(&mut ui, 0.0, Color::rgb(0, 255, 0)).len() + drawn(&mut ui, 0.0, Color::rgb(0, 0, 255)).len(), 0);
@@ -1551,8 +1548,7 @@ fn what_comes_back_tells_the_platform_where_it_is() {
         column(shown.then(|| layer("l", inside()))).into_element()
     });
     ui.frame(0.0);
-    let id = |ui: &Ui, role: Role| ui.semantics().into_iter().find(|s| s.role == role).unwrap().id;
-    let (area, field) = (id(&ui, Role::Scroll), id(&ui, Role::Input));
+    let (area, field) = (find_role(&ui, Role::Scroll).id, find_role(&ui, Role::Input).id);
     ui.set_scroll(area, 300.0);
     ui.set_editing(field, Editing { text: "x".repeat(80), scroll: 200.0, ..Editing::default() });
     for now in [1.0, 1.02] {

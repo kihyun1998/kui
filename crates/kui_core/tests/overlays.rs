@@ -16,10 +16,6 @@ fn sides(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.w, r.h]
 }
 
-fn role(ui: &Ui, role: Role) -> Option<Semantics> {
-    ui.semantics().into_iter().find(|s| s.role == role)
-}
-
 fn focused(ui: &Ui) -> Option<String> {
     ui.semantics().into_iter().find(|s| Some(s.id) == ui.focused()).map(|s| s.label)
 }
@@ -286,6 +282,8 @@ fn title(ui: &Ui) -> Rect {
 fn a_dialog_that_fits_is_as_high_as_what_is_in_it() {
     let (mut ui, surface) = asked(|| text("text").into_element());
     assert_eq!(surface, Rect { x: 20.0, y: 53.0, w: 360.0, h: 22.0 + 27.0 + 6.0 + 21.0 + 20.0 + 36.0 + 22.0 });
+    let modal = role(&ui, Role::Modal).unwrap();
+    assert_eq!((modal.rect, modal.surface), (Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, Some(surface)), "it blocks the window and is drawn on a part of it");
     let content = find(&ui, "text").rect;
     assert_eq!((title(&ui).y, sides(content), find(&ui, "no").rect.y), (75.0, [42.0, 108.0, 316.0, 21.0], 149.0));
     ui.scroll_by(200.0, 110.0, 50.0, false);
@@ -410,13 +408,13 @@ fn keys_do_not_scroll_an_area_that_is_elsewhere() {
 #[test]
 fn what_scrolls_in_a_dialog_is_not_put_in_a_second_area() {
     let (ui, surface) = asked(|| scroll(text(long())).into_element());
-    assert_eq!((surface.h, ui.semantics().iter().filter(|s| s.role == Role::Scroll).count()), (284.0, 1));
+    assert_eq!((surface.h, areas(&ui).len()), (284.0, 1));
 }
 
 #[test]
 fn a_list_in_a_dialog_keeps_its_own_scrolling() {
     let (mut ui, surface) = asked(|| list(1000, 20.0, |i| text(format!("n{i}"))).into_element());
-    assert_eq!((surface.h, ui.semantics().iter().filter(|s| s.role == Role::Scroll).count()), (284.0, 1));
+    assert_eq!((surface.h, areas(&ui).len()), (284.0, 1));
     ui.scroll_by(200.0, 150.0, 1e6, false);
     ui.frame(9.0);
     let (last, no) = (find(&ui, "n999").rect, find(&ui, "no").rect);
@@ -430,10 +428,6 @@ fn rows() -> List {
     list(1000, 20.0, |i| text(format!("n{i}")))
 }
 
-fn areas(ui: &Ui) -> Vec<Rect> {
-    ui.semantics().into_iter().filter(|s| s.role == Role::Scroll).map(|s| s.rect).collect()
-}
-
 #[test]
 fn only_the_list_scrolls_in_a_dialog_that_has_one_anywhere() {
     let contents: [fn() -> Element; 4] = [
@@ -445,7 +439,7 @@ fn only_the_list_scrolls_in_a_dialog_that_has_one_anywhere() {
     for (i, content) in contents.into_iter().enumerate() {
         let (mut ui, surface) = asked(content);
         assert_eq!((surface.y, surface.h, areas(&ui).len()), (8.0, 284.0, 1), "{i}");
-        let still = |ui: &Ui| [title(ui), find(ui, "find").rect, find(ui, "no").rect, areas(ui)[0]];
+        let still = |ui: &Ui| [title(ui), find(ui, "find").rect, find(ui, "no").rect, areas(ui)[0].rect];
         let before = still(&ui);
         assert!(before[1].y >= before[0].y + before[0].h && before[3].y >= before[1].y + before[1].h && before[3].y + before[3].h <= before[2].y, "{i}: {before:?}");
         for (x, y) in [(200.0, before[3].y + 5.0), (200.0, before[1].y + 5.0)] {

@@ -1,5 +1,6 @@
 //! Runs kui in a desktop window, with winit for the window and wgpu for the GPU.
 
+mod access;
 mod gpu;
 mod keys;
 mod motion;
@@ -9,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use access::Access;
 use gpu::Gpu;
 pub use gpu::render_to_pixels;
 use keys::{Command, command};
@@ -17,7 +19,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::ModifiersState,
     window::{CursorIcon, Window, WindowId},
 };
@@ -25,6 +27,13 @@ use winit::{
 enum Event {
     StateChanged,
     MotionSettingChanged,
+    Access(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for Event {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Access(event)
+    }
 }
 
 /// When [`run_watched`] calls its watcher.
@@ -46,7 +55,9 @@ struct Runner {
     ui: Ui,
     title: String,
     size: (f32, f32),
+    proxy: Option<EventLoopProxy<Event>>,
     window: Option<(Arc<Window>, Gpu)>,
+    access: Option<Access>,
     pointer: (f32, f32),
     modifiers: ModifiersState,
     selecting: bool,
@@ -78,6 +89,7 @@ fn start(mut runner: Runner) {
         let _ = setting.send_event(Event::MotionSettingChanged);
     });
     runner.ui.set_reduced_motion(motion::is_reduced());
+    runner.proxy = Some(events.create_proxy());
     events.run_app(&mut runner).expect("the event loop ends normally");
 }
 
@@ -87,7 +99,9 @@ impl Runner {
             ui,
             title,
             size,
+            proxy: None,
             window: None,
+            access: None,
             pointer: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             selecting: false,
@@ -122,12 +136,20 @@ impl Runner {
         if !gpu.draw(&frame) {
             window.request_redraw();
         }
+        self.tell();
+        let Some((window, _)) = &self.window else { return };
         window.set_ime_allowed(self.ui.accepts_text());
         if let Some(r) = self.ui.caret_rect() {
             window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
         #[cfg(feature = "watch")]
         self.watch(Moment::Drawn(&quads));
+    }
+
+    fn tell(&mut self) {
+        if let (Some(access), Some((window, _))) = (&mut self.access, &self.window) {
+            access.tell(&mut self.ui, window.scale_factor() as f32);
+        }
     }
 
     /// Runs `change`, and drops what the input method still holds if that ended a composition.
@@ -205,8 +227,10 @@ impl ApplicationHandler<Event> for Runner {
         if self.window.is_some() {
             return;
         }
-        let attributes = Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(self.size.0, self.size.1));
+        let attributes = Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(self.size.0, self.size.1)).with_visible(false);
         let window = Arc::new(events.create_window(attributes).expect("a window"));
+        self.access = self.proxy.clone().map(|proxy| Access::new(events, &window, proxy));
+        window.set_visible(true);
         self.window = Some((window.clone(), Gpu::new(window)));
         self.ui.restore_atlas();
         self.resize();
@@ -216,10 +240,21 @@ impl ApplicationHandler<Event> for Runner {
         match event {
             Event::StateChanged => {}
             Event::MotionSettingChanged => self.ui.set_reduced_motion(motion::is_reduced()),
+            Event::Access(event) => match event.window_event {
+                accesskit_winit::WindowEvent::ActionRequested(request) => self.change(|ui| access::perform(request, ui)),
+                accesskit_winit::WindowEvent::InitialTreeRequested => {
+                    self.access.iter_mut().for_each(Access::forget);
+                    self.tell();
+                }
+                accesskit_winit::WindowEvent::AccessibilityDeactivated => self.access.iter_mut().for_each(Access::forget),
+            },
         }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (Some(access), Some((window, _))) = (&mut self.access, &self.window) {
+            access.follow(window, &event);
+        }
         let (x, y) = self.pointer;
         match event {
             WindowEvent::CloseRequested => events.exit(),

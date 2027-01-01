@@ -19,6 +19,10 @@ mod example_motion;
 #[path = "../../../examples/overlays/src/main.rs"]
 mod example_overlays;
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../../examples/voiceover/src/main.rs"]
+mod example_voiceover;
+#[cfg(target_os = "macos")]
 mod hand;
 #[cfg(target_os = "macos")]
 mod list;
@@ -27,9 +31,13 @@ mod motion;
 #[cfg(target_os = "macos")]
 mod overlays;
 #[cfg(target_os = "macos")]
+mod reader;
+#[cfg(target_os = "macos")]
 mod script;
 #[cfg(target_os = "macos")]
 mod scroll;
+#[cfg(target_os = "macos")]
+mod voiceover;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -39,8 +47,9 @@ fn main() {
         Some("motion") => motion::run(),
         Some("overlays") => overlays::run(),
         Some("scroll") => scroll::run(),
+        Some("voiceover") => voiceover::run(),
         _ => {
-            eprintln!("usage: cargo check-mac <controls|list|motion|overlays|scroll>");
+            eprintln!("usage: cargo check-mac <controls|list|motion|overlays|scroll|voiceover>");
             std::process::exit(2);
         }
     }

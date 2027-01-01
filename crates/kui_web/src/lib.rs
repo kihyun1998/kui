@@ -226,7 +226,7 @@ fn semantics_json(ui: &Ui) -> String {
             Role::TabList => "tablist",
             Role::Tab => "tab",
             Role::TabPanel => "tabpanel",
-            Role::Scroll => "scroll",
+            Role::Scroll | Role::List => "scroll",
             Role::Layer => "layer",
             Role::Modal => "modal",
             Role::Menu => "menu",

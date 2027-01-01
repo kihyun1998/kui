@@ -23,6 +23,7 @@ cargo run -p form        # Korean input and a dark theme
 cargo run -p list        # 10,000 rows, a menu and a dialog
 cargo run -p motion      # a switch, tabs, toasts and a dialog that move
 cargo run -p overlays    # a dialog, menus, tooltips and toasts, light and dark
+cargo run -p voiceover   # every component in one window, to hear with VoiceOver
 cargo web counter        # http://localhost:8933, and the same for the others
 ```
 

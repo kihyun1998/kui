@@ -3,7 +3,7 @@
 kui is a free, open source Rust UI framework with a component library in the spirit of [uiarc](https://github.com/kuratlielia/uiarc). The first priority is a smooth screen. The final name is chosen before the first release, because `kui` is taken on crates.io.
 
 1. **One counter on macOS and the web.** Done: the same code gives the same pixels on both.
-2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go. Left: desktop accessibility.
+2. **Foundations.** Done: theme, one-line text input, scrolling, long lists, layers above the window with focus kept inside modal ones, rows and columns that share out their space, spring animation for views that change, come and go, and a description of the desktop window for VoiceOver on macOS.
 3. **The first 12 components.** Done: Button, Text, Input, Checkbox, Switch, Card, Tabs, long list, Dialog, Dropdown menu, Tooltip, Toast.
 4. **Before release:** Windows and Linux; Korean input with real keyboards on Windows Chrome, iOS Safari and Android Chrome; a real screen reader.
 
@@ -11,13 +11,20 @@ Mobile and embedded Linux come after the first release.
 
 ## Known gaps
 
-- The desktop window is not exposed to screen readers yet.
+- The desktop window is described to assistive technology through AccessKit, which was run and checked on macOS only. These do not reach macOS through AccessKit yet:
+  - whether a menu button is open ([#904](https://github.com/AccessKit/accesskit/issues/904))
+  - text that another program puts in at the caret, which is lost ([#876](https://github.com/AccessKit/accesskit/issues/876))
+  - that a menu item is chosen, which VoiceOver does not say ([#928](https://github.com/AccessKit/accesskit/issues/928))
+  - the tab that was pressed: VoiceOver says the one that was left ([#933](https://github.com/AccessKit/accesskit/issues/933))
+  - a toast that comes while VoiceOver is speaking ([#852](https://github.com/AccessKit/accesskit/issues/852))
+  - how many rows a long list has, on every system ([#871](https://github.com/AccessKit/accesskit/issues/871))
+  - what an area is that only scrolls, outside a menu and a dialog: it arrives as an unknown kind
 - An app must bring its own font. System fonts and loading fonts in slices are not built.
 - Colour emoji are not drawn.
 - Desktop Korean input was tried by hand on macOS only: finishing a syllable with an arrow, Enter or Tab, clicking away while composing, and copy, paste and select all on the Korean layout. Windows and Linux are untried.
 - Text fields have no undo, no double-click selection and no right-click menu on the desktop.
 - A closure that returns another component function's view must call `.into_element()` on it. Named functions do not need this.
-- Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find and screen readers only reach the rows in view.
+- Rows of a `list` all have one height. Row state is lost when the row scrolls away, and in-page find only reaches the rows in view. A screen reader in a browser reaches only those as well. On macOS the next item past them is there too, and going to it scrolls.
 - A tooltip is one line of text and is cut where it is wider than the window. Only what takes the keyboard can have one.
 - A menu has no groups, no submenus and no typing of a letter to go to an item. The shortcut in an item is only shown: the app must act on the keys itself.
 - A toast has one place, one time and at most one action.
