@@ -104,11 +104,6 @@ fn a_pointer_that_comes_over_a_disabled_control_moves_nothing() {
     }
 }
 
-fn focused(ui: &Ui) -> Option<String> {
-    let id = ui.focused()?;
-    ui.semantics().into_iter().find(|s| s.id == id).map(|s| s.label)
-}
-
 fn stops(ui: &mut Ui, backwards: bool) -> Vec<String> {
     let mut stops = Vec::new();
     loop {
@@ -231,12 +226,6 @@ fn some_tabs(off: [bool; 3], first: usize) -> (Ui, State<[bool; 3]>, Heard<usize
         .into_element()
     });
     (ui, state, heard)
-}
-
-fn press(ui: &mut Ui, key: Key) -> bool {
-    let used = ui.press_key(key);
-    ui.frame(0.0);
-    used
 }
 
 fn is_shown(ui: &Ui, text: &str) -> bool {
@@ -618,10 +607,6 @@ fn a_syllable_is_finished_when_its_input_cannot_be_written_in_any_more() {
         ui.frame(0.0);
         assert_eq!((find(&ui, "address").value.as_str(), heard.borrow().as_slice()), ("one two하", ["one two하".to_string()].as_slice()), "{access:?}");
     }
-}
-
-fn menu_items(ui: &Ui) -> Vec<String> {
-    ui.semantics().into_iter().filter(|s| s.role == Role::MenuItem).map(|s| s.label).collect()
 }
 
 #[test]

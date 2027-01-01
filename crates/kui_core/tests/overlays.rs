@@ -16,10 +16,6 @@ fn sides(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.w, r.h]
 }
 
-fn focused(ui: &Ui) -> Option<String> {
-    ui.semantics().into_iter().find(|s| Some(s.id) == ui.focused()).map(|s| s.label)
-}
-
 /// Where the surface with the red line is in each frame until nothing moves, with its opacity.
 fn surfaces(ui: &mut Ui, now: &mut f64) -> Vec<[f32; 5]> {
     film(ui, now, RED)
@@ -510,12 +506,6 @@ fn sorting(marked: bool) -> (Ui, Heard<usize>) {
         themed(lined(), column((menu("sort", [line(0, "a"), line(1, "b"), line(2, "c")]), button("after"))).gap(150.0))
     }));
     (ui, chosen)
-}
-
-fn press(ui: &mut Ui, key: Key) -> bool {
-    let used = ui.press_key(key);
-    ui.frame(0.0);
-    used
 }
 
 /// Opens the menu that the button called `label` has, with the keyboard.

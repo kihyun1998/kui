@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use kui_core::{Clipboard, Color, Cx, Role, Semantics, State, Ui, View, column, component};
+use kui_core::{Clipboard, Color, Cx, Key, Role, Semantics, State, Ui, View, column, component};
 
 pub const FRAME: f64 = 1.0 / 60.0;
 pub const RED: Color = Color::rgb(255, 0, 0);
@@ -68,8 +68,23 @@ pub fn find_role(ui: &Ui, wanted: Role) -> Semantics {
     role(ui, wanted).unwrap_or_else(|| panic!("no {wanted:?} on screen"))
 }
 
+pub fn focused(ui: &Ui) -> Option<String> {
+    let id = ui.focused()?;
+    ui.semantics().into_iter().find(|s| s.id == id).map(|s| s.label)
+}
+
+pub fn menu_items(ui: &Ui) -> Vec<String> {
+    ui.semantics().into_iter().filter(|s| s.role == Role::MenuItem).map(|s| s.label).collect()
+}
+
 pub fn areas(ui: &Ui) -> Vec<Semantics> {
     ui.semantics().into_iter().filter(|s| matches!(s.role, Role::Scroll | Role::List)).collect()
+}
+
+pub fn press(ui: &mut Ui, key: Key) -> bool {
+    let used = ui.press_key(key);
+    ui.frame(0.0);
+    used
 }
 
 pub fn click(ui: &mut Ui, label: &str) {

@@ -236,7 +236,7 @@ impl Sorting {
     }
 
     fn outcome(&mut self) -> (Vec<&'static str>, bool, Option<String>, Option<Option<u64>>) {
-        let focused = self.ui.focused().and_then(|id| self.ui.semantics().into_iter().find(|s| s.id == id)).map(|s| s.label);
+        let focused = focused(&self.ui);
         let moved = self.ui.take_focus_move().map(|id| id.filter(|id| Some(*id) == self.ui.focused()).map(|_| 0));
         (self.heard.take(), role(&self.ui, Role::Menu).is_some(), focused, moved)
     }

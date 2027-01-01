@@ -380,10 +380,6 @@ fn with_board(value: &'static str, copied: Option<&str>) -> (Ui, Board) {
     (ui, board)
 }
 
-fn items(ui: &Ui) -> Vec<String> {
-    ui.semantics().into_iter().filter(|s| s.role == Role::MenuItem).map(|s| s.label).collect()
-}
-
 fn right_click(ui: &mut Ui, byte: usize, mac: bool) -> bool {
     let (x, y) = on(ui, byte);
     let opened = ui.open_edit_menu(x, y, mac);
@@ -440,7 +436,7 @@ fn a_right_click_offers_only_what_can_be_used() {
             select(&mut ui, selected);
         }
         assert_eq!(right_click(&mut ui, 1, false), !offered.is_empty());
-        assert_eq!((items(&ui), role(&ui, Role::Menu).is_some()), (offered.iter().map(|s| s.to_string()).collect(), !offered.is_empty()), "{value:?} {selected:?} {copied:?}");
+        assert_eq!((menu_items(&ui), role(&ui, Role::Menu).is_some()), (offered.iter().map(|s| s.to_string()).collect(), !offered.is_empty()), "{value:?} {selected:?} {copied:?}");
     }
 }
 
@@ -481,7 +477,7 @@ fn escape_tab_and_a_press_outside_close_the_menu_and_change_nothing() {
         ui.frame(0.0);
         assert_eq!((role(&ui, Role::Menu), ui.focused(), ui.selected_text()), (None, Some(find(&ui, "i").id), Some("hello")), "way {i}");
         assert_eq!((text(&ui).as_str(), board.copied().as_deref()), ("hello world", Some("x")));
-        assert!(right_click(&mut ui, 1, false) && items(&ui).len() == 4, "it opens again");
+        assert!(right_click(&mut ui, 1, false) && menu_items(&ui).len() == 4, "it opens again");
     }
 }
 
@@ -552,7 +548,7 @@ fn without_a_clipboard_only_select_all_is_offered() {
     let (mut ui, ..) = field("hello world");
     select(&mut ui, 0..5);
     right_click(&mut ui, 1, false);
-    assert_eq!(items(&ui), ["Select all"]);
+    assert_eq!(menu_items(&ui), ["Select all"]);
 }
 
 #[test]
@@ -622,7 +618,7 @@ fn presses_that_come_before_the_next_frame_find_the_menu_as_it_is() {
             assert!(!ui.dismiss_at(390.0, 290.0) && !ui.dismiss(), "it is closed already");
             assert!(ui.open_edit_menu(x, y, false));
             ui.frame(0.0);
-            assert_eq!(items(&ui), ["Select all"]);
+            assert_eq!(menu_items(&ui), ["Select all"]);
         }
     }
 }
@@ -631,7 +627,7 @@ fn presses_that_come_before_the_next_frame_find_the_menu_as_it_is() {
 fn a_right_click_beside_an_open_dropdown_menu_closes_it() {
     let mut ui = screen(column((menu("m", [item("a")]), input("i", "hello"))).gap(150.0));
     click(&mut ui, "m");
-    assert_eq!(items(&ui), ["a"]);
+    assert_eq!(menu_items(&ui), ["a"]);
     assert!(right_click(&mut ui, 1, false), "the press is used up");
     assert_eq!(role(&ui, Role::Menu), None);
 }
@@ -643,7 +639,7 @@ fn the_menu_speaks_the_language_the_app_chose() {
         ui.set_edit_words(words);
         select(&mut ui, 0..5);
         right_click(&mut ui, 1, false);
-        items(&ui)
+        menu_items(&ui)
     };
     assert_eq!(names(EditWords::korean()), ["잘라내기", "복사", "붙여넣기", "모두 선택"]);
     assert_eq!(names(EditWords { cut: "Ausschneiden".into(), ..EditWords::default() }), ["Ausschneiden", "Copy", "Paste", "Select all"]);
@@ -726,7 +722,7 @@ fn the_menu_stays_open_while_the_app_draws_again() {
     right_click(&mut ui, 1, false);
     other.set(1);
     ui.frame(0.0);
-    assert_eq!((find(&ui, "b1").role, items(&ui)), (Role::Button, vec!["Paste".to_string(), "Select all".to_string()]));
+    assert_eq!((find(&ui, "b1").role, menu_items(&ui)), (Role::Button, vec!["Paste".to_string(), "Select all".to_string()]));
     choose(&mut ui, "Select all");
     assert_eq!(ui.selected_text(), Some("hello"));
 }
