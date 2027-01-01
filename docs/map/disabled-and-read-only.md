@@ -37,7 +37,8 @@ Chosen while building it, on 2027-01-01:
 
 - `crates/kui_core/src/view.rs`: `Button::disabled`, `Toggle::disabled`, `Input::disabled`, `Input::read_only`, `tab`, `Tab::disabled`
 - `crates/kui_core/src/overlay.rs`: `MenuItem::disabled`
-- `crates/kui_core/src/ui.rs`: `Ui::is_disabled`, `Ui::stop_using`, `Ui::is_writable`, `Ui::tab_in_reach`, `Ui::go_to_tab`, `Ui::is_in_input`
+- `crates/kui_core/src/ui.rs`: `Ui::is_disabled`, `Ui::stop_using`, `Ui::is_writable`, `Ui::is_in_input`
+- `crates/kui_core/src/ui/tabs.rs`: `Ui::tab_in_reach`, `Ui::is_only_reached`, `Ui::go_to_tab`
 - `crates/kui_core/src/theme.rs`, `crates/kui_core/src/control.rs`: the colours
 - `crates/kui_desktop/src/access.rs`, `crates/kui_web/js/kui.js`: what assistive technology is told
 - `crates/kui_core/tests/disabled.rs`, `checks/web/disabled.mjs`: the tests, and the browser check on the `disabled` example
